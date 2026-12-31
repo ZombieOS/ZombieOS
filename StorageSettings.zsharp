@@ -1,0 +1,177 @@
+zsharp = type.script
+
+noticed room Drives[] (
+ u32 Selected = 0:
+ u32 SelectedId = 0:
+ u32 First = 0:
+ u32 Rows = 1:
+ u32 Count = 0:
+ u32 UsbRevision = 0:
+ status OpenFailed = dead:
+ u32 Ink = 0xedf8e9:
+ u32 Muted = 0xa2b7a6:
+
+ silent brain Scan[] (
+  OpenFailed = dead:
+  SelectedId = Function.call(Storage.Block:Media:IdAt [Selected]):
+  Function.call(Storage.Usage:Folders:Start [SelectedId]):
+  Kernel.serial.write("ZOS_STORAGE_DRIVES count="): Kernel.serial.number(u64(Count)):
+  Kernel.serial.write(" index="): Kernel.serial.number(u64(Selected)):
+  Kernel.serial.write(" sectors="): Kernel.serial.number(Function.call(Storage.Block:Media:CapacityOf [SelectedId])):
+  Kernel.serial.write("\n"):
+ )
+ noticed brain Refresh[] (
+  UsbRevision = Function.call(Drivers.Usb:Devices:Revision []):
+  Count = Function.call(Storage.Block:Media:StorageCount []):
+  // A different device can now occupy the old row after a hot unplug.
+  Selected = 0:
+  u32 I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   if[Function.call(Storage.Block:Media:IdAt [I]) == SelectedId] (Selected = I: loop.end:) else()
+   I = I + 1:
+  )
+  Function.call(StorageSettings:Drives:Scan []):
+ )
+ noticed status Poll[] (
+  if[UsbRevision != Function.call(Drivers.Usb:Devices:Revision [])] (
+   Function.call(StorageSettings:Drives:Refresh []): feed(alive):
+  ) else()
+  if[not Function.call(Storage.Usage:Folders:Tick [])] (feed(dead):) else()
+  Kernel.serial.write("ZOS_STORAGE_USAGE state="): Kernel.serial.number(u64(Function.call(Storage.Usage:Folders:State []))):
+  Kernel.serial.write(" found="): Kernel.serial.number(u64(Function.call(Storage.Usage:Folders:Found []))):
+  Kernel.serial.write(" bytes="): Kernel.serial.number(Function.call(Storage.Usage:Folders:Bytes [])):
+  Kernel.serial.write(" volume="): Kernel.serial.number(u64(Function.call(Storage.Usage:Folders:VolumeNumber []))):
+  Kernel.serial.write("\n"):
+  feed(alive):
+ )
+ noticed status Step[status Next] (
+  if[Next and Selected + 1 < Count] (Selected = Selected + 1:) else if[not Next and Selected > 0] (Selected = Selected - 1:) else (feed(dead):)
+  Function.call(StorageSettings:Drives:Scan []): feed(alive):
+ )
+ silent status CanOpen[] (
+  u32 State = Function.call(Storage.Usage:Folders:State []):
+  feed((State == 2 or State == 3) and Function.call(Storage.Usage:Folders:Found [])):
+ )
+ noticed status OpenFolder[] (
+  if[not Function.call(StorageSettings:Drives:CanOpen [])] (feed(dead):) else()
+  if[Function.call(Storage.Usage:Folders:Open [])] (OpenFailed = dead: feed(alive):) else()
+  OpenFailed = alive: feed(dead):
+ )
+ // Keep the unit next to the last digit, including fractional units for small folders.
+ silent brain Size[u64 Bytes,usize X,usize Y,u32 Color] (
+  u64 Scale = 1: u32 Unit = 0:
+  loop (
+   if[Bytes / Scale < 1024 or Unit == 4] (loop.end:) else()
+   Scale = Scale * 1024: Unit = Unit + 1:
+  )
+  u64 N = Bytes / Scale: u64 Div = 1:
+  loop (
+   if[N / Div < 10] (loop.end:) else()
+   Div = Div * 10:
+  )
+  loop (
+   X = X + usize(Function.call(Font:Ui:Glyph [u8(48 + N / Div % 10),X,Y,Color,15,X + 16])):
+   if[Div == 1] (loop.end:) else()
+   Div = Div / 10:
+  )
+  if[Unit != 0 and Bytes % Scale != 0] (
+   X = X + usize(Function.call(Font:Ui:Glyph [46,X,Y,Color,15,X + 16])):
+   X = X + usize(Function.call(Font:Ui:Glyph [u8(48 + Bytes % Scale * 10 / Scale),X,Y,Color,15,X + 16])):
+  ) else()
+  if[Unit == 0] (Kernel.graphics.text(X + 4,Y,"B",Color,15):) else if[Unit == 1] (Kernel.graphics.text(X + 4,Y,"KiB",Color,15):) else if[Unit == 2] (
+   Kernel.graphics.text(X + 4,Y,"MiB",Color,15):
+  ) else if[Unit == 3] (Kernel.graphics.text(X + 4,Y,"GiB",Color,15):) else (Kernel.graphics.text(X + 4,Y,"TiB",Color,15):)
+ )
+ silent brain Name[u32 Id,usize X,usize Y,usize Right] (
+  u32 I = 0:
+  loop (
+   u8 C = Function.call(Storage.Block:Media:NameByte [Id,I]):
+   if[C == 0 or I >= 64] (loop.end:) else()
+   u32 Advance = Function.call(Font:Ui:Glyph [C,X,Y,Ink,15,Right]):
+   if[Advance == 0] (feed:) else()
+   X = X + usize(Advance): I = I + 1:
+  )
+  if[I != 0] (feed:) else()
+  if[Id >= 0x80000001] (Kernel.graphics.text(X,Y,"Internal drive",Ink,15):) else (Kernel.graphics.text(X,Y,"USB drive",Ink,15):)
+ )
+ silent usize Split[usize X,usize W] (feed(X + W * 45 / 100):)
+ noticed brain Draw[usize X,usize Y,usize W,usize H,u32 Accent] (
+  usize L = X + 20: usize Right = X + W - 20: usize Mid = Function.call(StorageSettings:Drives:Split [X,W]):
+  Kernel.graphics.text(L,Y + 99,"Storage drives",Ink,20):
+  Function.call(Taskbar:Chrome:Round [Right - 86,Y + 94,86,29,0x355242]):
+  Kernel.graphics.text(Right - 74,Y + 101,"Refresh",Ink,14):
+  if[Count == 0] (Kernel.graphics.text(L,Y + 150,"No storage drives detected",Muted,15): feed:) else()
+  Rows = 1: if[H > 238] (Rows = u32((H - 182) / 56):) else()
+  if[Selected < First] (First = Selected:) else if[Selected >= First + Rows] (First = Selected + 1 - Rows:) else()
+  if[Count <= Rows] (First = 0:) else if[First + Rows > Count] (First = Count - Rows:) else()
+  u32 I = 0:
+  loop (
+   if[I >= Rows or First + I >= Count] (loop.end:) else()
+   usize Top = Y + 134 + usize(I) * 56:
+   u32 Id = Function.call(Storage.Block:Media:IdAt [First + I]):
+   Kernel.graphics.rectangle(L,Top,Mid - L - 12,52,0x242f28):
+   if[First + I == Selected] (Kernel.graphics.rectangle(L,Top,3,52,Accent):) else()
+   Function.call(StorageSettings:Drives:Name [Id,L + 10,Top + 5,Mid - 20]):
+   Function.call(StorageSettings:Drives:Size [Function.call(Storage.Block:Media:CapacityOf [Id]) * 512,L + 10,Top + 28,Muted]):
+   I = I + 1:
+  )
+  if[Count > Rows] (
+   Function.call(Taskbar:Chrome:Round [L,Y + H - 38,55,27,0x355242]):
+   Function.call(Taskbar:Chrome:Round [L + 62,Y + H - 38,55,27,0x355242]):
+   Kernel.graphics.text(L + 10,Y + H - 32,"Prev",Ink,13):
+   Kernel.graphics.text(L + 72,Y + H - 32,"Next",Ink,13):
+  ) else()
+  Kernel.graphics.rectangle(Mid,Y + 134,1,H - 158,0x46554a):
+  L = Mid + 16:
+  if[SelectedId >= 0x80000001] (
+   if[Function.call(Drivers.Internal:Disk:Kind [SelectedId - 0x80000001]) == 2] (
+    Kernel.graphics.text(L,Y + 140,"NVMe drive",Muted,14):
+   ) else (Kernel.graphics.text(L,Y + 140,"Internal drive",Muted,14):)
+   Kernel.graphics.number(L + 88,Y + 140,u64(SelectedId - 0x80000000),Muted,14):
+  ) else (
+   Kernel.graphics.text(L,Y + 140,"USB port",Muted,14):
+   Kernel.graphics.number(L + 66,Y + 140,u64(SelectedId),Muted,14):
+  )
+  u32 State = Function.call(Storage.Usage:Folders:State []):
+  if[State == 3] (Kernel.graphics.text(L,Y + 173,"Largest folder found",Ink,19):) else (Kernel.graphics.text(L,Y + 173,"Largest folder",Ink,19):)
+  if[State == 1] (Kernel.graphics.text(L,Y + 204,"Scanning folders...",Muted,15): feed:) else if[State == 4] (
+   Kernel.graphics.text(L,Y + 204,"No readable volume",Muted,15): feed:
+  ) else()
+  if[State == 3] (Kernel.graphics.text(L,Y + 201,"Scan incomplete",Muted,14):) else()
+  if[not Function.call(Storage.Usage:Folders:Found [])] (
+   if[State == 2] (Kernel.graphics.text(L,Y + 218,"No top-level folders",Muted,15):) else()
+   feed:
+  ) else()
+  usize Pen = L: u32 C = 0:
+  Pen = Pen + usize(Function.call(Font:Ui:Glyph [47,Pen,Y + 229,Accent,17,Right])):
+  loop (
+   u8 Ch = Function.call(Storage.Usage:Folders:NameChar [C]):
+   if[Ch == 0 or C >= 255] (loop.end:) else()
+   u32 Advance = Function.call(Font:Ui:Glyph [Ch,Pen,Y + 229,Accent,17,Right]):
+   if[Advance == 0] (loop.end:) else()
+   Pen = Pen + usize(Advance): C = C + 1:
+  )
+  Function.call(StorageSettings:Drives:Size [Function.call(Storage.Usage:Folders:Bytes []),L,Y + 259,Ink]):
+  Kernel.graphics.text(L,Y + 284,"Volume",Muted,13):
+  Kernel.graphics.number(L + 52,Y + 284,u64(Function.call(Storage.Usage:Folders:VolumeNumber [])),Muted,13):
+  if[OpenFailed] (Kernel.graphics.text(L,Y + 306,"Folder changed. Refresh to rescan.",Muted,13):) else()
+  Function.call(Taskbar:Chrome:Round [L,Y + H - 48,145,32,0x355242]):
+  Kernel.graphics.text(L + 11,Y + H - 40,"Open in FileOS",Ink,15):
+ )
+ noticed u32 Click[usize X,usize Y,usize W,usize H,usize MX,usize MY] (
+  usize L = X + 20: usize Right = X + W - 20: usize Mid = Function.call(StorageSettings:Drives:Split [X,W]):
+  if[MX >= Right - 86 and MX < Right and MY >= Y + 94 and MY < Y + 123] (
+   Function.call(StorageSettings:Drives:Refresh []): feed(1):
+  ) else()
+  if[Count > Rows and MY >= Y + H - 38 and MY < Y + H - 11] (
+   if[MX >= L and MX < L + 55 and Function.call(StorageSettings:Drives:Step [dead])] (feed(1):) else()
+   if[MX >= L + 62 and MX < L + 117 and Function.call(StorageSettings:Drives:Step [alive])] (feed(1):) else()
+  ) else()
+  if[MX >= Mid + 16 and MX < Mid + 161 and MY >= Y + H - 48 and MY < Y + H - 16 and Function.call(StorageSettings:Drives:CanOpen [])] (feed(2):) else()
+  if[MX < L or MX >= Mid - 12 or MY < Y + 134 or MY >= Y + 134 + usize(Rows) * 56] (feed(0):) else()
+  u32 Row = First + u32((MY - Y - 134) / 56):
+  if[Row >= Count or Row == Selected] (feed(0):) else()
+  Selected = Row: Function.call(StorageSettings:Drives:Scan []): feed(1):
+ )
+)

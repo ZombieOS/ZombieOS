@@ -1,0 +1,9 @@
+zsharp = type.settings
+
+Project: "NotepadOS":
+PID: "notepados":
+Version: [1.0.0.0]:
+Authors: ["ZombieOS"]:
+Description: "The NotesOS text editor and syntax highlighter for ZombieOS.":
+ZSharp: [1.5.0.0]:
+Dependencies ():

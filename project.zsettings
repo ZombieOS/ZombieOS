@@ -1,0 +1,8 @@
+zsharp = type.settings
+Project: "ZombieOS":
+PID: "zombieos":
+Version: [27.0.0.0]:
+Authors: ["ZombieOS"]:
+Description: "Z# desktop with guest sessions, packaged apps and games, and a bootable disk installer.":
+ZSharp: [2.0.0.0]:
+Dependencies ():

@@ -1,0 +1,78 @@
+zsharp = type.script
+
+noticed room Orchard[] (
+ noticed brain Start[] (
+  number Round = 0:
+  number Score = 0:
+  number Target = 1:
+  number Choice = 0:
+  number Ticks = 0:
+  number Held = 0:
+  Print("Lime Catch"):
+  Print("Catch six limes. Match the lane with Left, Down or Right."):
+  Print("Press Enter to play."):
+  loop (
+   if[Round == 0] (
+    if[input.key.enter == alive] (
+     number.set:Round = 1:
+     number.set:Score = 0:
+     number.set:Target = 1:
+     number.set:Ticks = 0:
+     number.set:Held = 0:
+     Print("Round 1 / 6     [LIME]     .       ."):
+    ) else ()
+   ) else (
+    number.set:Choice = 0:
+    if[input.key.larrow == alive] (
+     number.set:Choice = 1:
+    ) else (
+     if[input.key.darrow == alive] (
+      number.set:Choice = 2:
+     ) else (
+      if[input.key.rarrow == alive] (
+       number.set:Choice = 3:
+      ) else ()
+     )
+    )
+    if[Choice == 0] (
+     number.set:Held = 0:
+    ) else (
+     if[Held == 1] (
+      number.set:Choice = 0:
+     ) else (
+      number.set:Held = 1:
+     )
+    )
+    number.set:Ticks = Ticks + 1:
+    if[Choice > 0 or Ticks >= 75] (
+     if[Choice == Target] (
+      number.set:Score = Score + 1:
+      Print("Caught! Score: " + Score):
+     ) else (
+      Print("Miss! Score: " + Score):
+     )
+     number.set:Round = Round + 1:
+     number.set:Ticks = 0:
+     if[Round > 6] (
+      Print("Finished: " + Score + " of 6. Press Enter to replay."):
+      number.set:Round = 0:
+     ) else (
+      if[Round == 2 or Round == 5] (
+       number.set:Target = 3:
+       Print("Round " + Round + " / 6        .       .     [LIME]"):
+      ) else (
+       if[Round == 3 or Round == 6] (
+        number.set:Target = 2:
+        Print("Round " + Round + " / 6        .     [LIME]    ."):
+       ) else (
+        number.set:Target = 1:
+        Print("Round " + Round + " / 6     [LIME]     .       ."):
+       )
+      )
+     )
+    ) else ()
+   )
+   wait(32ms):
+  )
+ )
+)

@@ -1,0 +1,239 @@
+zsharp = type.script
+
+// GPT 1.0, 512-byte media. Keep candidates private until the header and
+// complete entry array pass their CRC32s, identity, extent and overlap checks.
+noticed room Table[] (
+ usize Buffer:
+ usize Data:
+ u32 Records:
+ u32 Published:
+ status Mirrored:
+
+ noticed u32 Start[u32 Index] (
+  if[Index >= Published] (feed(0):) else()
+  feed(Kernel.memory.read32(Data + 1536 + usize(Index) * 24)):
+ )
+ noticed u32 Length[u32 Index] (
+  if[Index >= Published] (feed(0):) else()
+  feed(Kernel.memory.read32(Data + 1540 + usize(Index) * 24)):
+ )
+
+ // Data+512 is a second I/O sector. Data+1024 preserves the primary header
+ // while checking the backup. The 256 compact rows start at +1536; their
+ // per-entry eligibility bytes at +7680 also fit in the original 8 KiB.
+ noticed status Writable[u32 Index] (
+  if[not Mirrored or Index >= Published] (feed(dead):) else()
+  feed(Kernel.memory.read8(Data + 7680 + usize(Index)) == 1):
+ )
+
+ silent status UserData[usize Entry] (
+  u64 Attr = Kernel.memory.read64(Entry + 48):
+  // Platform-required and read-only bits override the partition type.
+  if[Kernel.bits.and(Attr,0x1000000000000001) != 0] (feed(dead):) else()
+  u64 Lo = Kernel.memory.read64(Entry): u64 Hi = Kernel.memory.read64(Entry + 8):
+  // Microsoft basic data, Linux filesystem data, Linux /home and /srv.
+  feed((Lo == 0x4433b9e5ebd0a0a2 and Hi == 0xc79926b7b668c087) or
+       (Lo == 0x477284830fc63daf and Hi == 0xe47d47d8693d798e) or
+       (Lo == 0x4f132eb4933ac7e1 and Hi == 0x15f9aee2140e44b8) or
+       (Lo == 0x4f3b20e03b8f8425 and Hi == 0xe8986fa7251a7f90)):
+ )
+
+ // MBR partition entries are not naturally aligned.
+ silent u32 Little32[usize Address] (
+  u32 Value = 0: usize Byte = 0:
+  loop (
+   if[Byte >= 4] (loop.end:) else()
+   Value = Kernel.bits.or(Value, Kernel.bits.shiftLeft(u32(Kernel.memory.read8(Address + Byte)), Byte * 8)):
+   Byte = Byte + 1:
+  )
+  feed(Value):
+ )
+ noticed u32 Checksum[u32 Crc, usize At, u32 Bytes] (
+  u32 I = 0:
+  loop (
+   if[I >= Bytes] (loop.end:) else()
+   Crc = Kernel.bits.xor(Crc, u32(Kernel.memory.read8(At + usize(I)))):
+   u32 Bit = 0:
+   loop (
+    if[Bit >= 8] (loop.end:) else()
+    u32 Low = Kernel.bits.and(Crc, 1):
+    Crc = Kernel.bits.shiftRight(Crc, 1):
+    if[Low != 0] (Crc = Kernel.bits.xor(Crc, 0xedb88320):) else()
+    Bit = Bit + 1:
+   )
+   I = I + 1:
+  )
+  feed(Crc):
+ )
+
+ silent status Add[usize At, u64 FirstUsable, u64 LastUsable] (
+  // Zero type GUID means an unused entry. Reserved payload is ignored.
+  if[Kernel.memory.read64(At) == 0 and Kernel.memory.read64(At + 8) == 0] (feed(alive):) else()
+  u64 IdLo = Kernel.memory.read64(At + 16):
+  u64 IdHi = Kernel.memory.read64(At + 24):
+  u64 First = Kernel.memory.read64(At + 32):
+  u64 Last = Kernel.memory.read64(At + 40):
+  if[(IdLo == 0 and IdHi == 0) or First < FirstUsable or Last > LastUsable or First > Last or Records >= 256] (feed(dead):) else()
+  u32 I = 0:
+  loop (
+   if[I >= Records] (loop.end:) else()
+   usize Row = Data + 1536 + usize(I) * 24:
+   u64 StartLba = Kernel.memory.read32(Row):
+   u64 Length = Kernel.memory.read32(Row + 4):
+   if[StartLba <= Last and StartLba + Length > First] (feed(dead):) else()
+   if[Kernel.memory.read64(Row + 8) == IdLo and Kernel.memory.read64(Row + 16) == IdHi] (feed(dead):) else()
+   I = I + 1:
+  )
+  usize Dest = Data + 1536 + usize(Records) * 24:
+  Kernel.memory.write32(Dest, u32(First)):
+  Kernel.memory.write32(Dest + 4, u32(Last - First + 1)):
+  Kernel.memory.write64(Dest + 8, IdLo):
+  Kernel.memory.write64(Dest + 16, IdHi):
+  Kernel.memory.write8(Data + 7680 + usize(Records), 0):
+  if[Function.call(Storage.Gpt:Table:UserData [At])] (Kernel.memory.write8(Data + 7680 + usize(Records), 1):) else()
+  Records = Records + 1:
+  feed(alive):
+ )
+
+ silent status ReadHeader[u32 HeaderLba, u32 OtherLba, u32 LastDisk] (
+  if[not Function.call(Storage.Block:Media:ReadSector [HeaderLba, Buffer])] (feed(dead):) else()
+  if[Kernel.memory.read64(Data) != 0x5452415020494645 or Kernel.memory.read32(Data + 8) != 0x10000] (feed(dead):) else()
+  u32 HSize = Kernel.memory.read32(Data + 12):
+  if[HSize < 92 or HSize > 512 or Kernel.memory.read32(Data + 20) != 0] (feed(dead):) else()
+  u32 HeaderCrc = Kernel.memory.read32(Data + 16):
+  Kernel.memory.write32(Data + 16, 0):
+  if[Kernel.bits.not(Function.call(Storage.Gpt:Table:Checksum [0xffffffff, Data, HSize])) != HeaderCrc] (feed(dead):) else()
+  if[Kernel.memory.read64(Data + 24) != HeaderLba or Kernel.memory.read64(Data + 32) != OtherLba] (feed(dead):) else()
+  if[Kernel.memory.read64(Data + 56) == 0 and Kernel.memory.read64(Data + 64) == 0] (feed(dead):) else()
+  u64 FirstUsable = Kernel.memory.read64(Data + 40):
+  u64 LastUsable = Kernel.memory.read64(Data + 48):
+  u64 TableLba = Kernel.memory.read64(Data + 72):
+  u32 Entries = Kernel.memory.read32(Data + 80):
+  u32 Size = Kernel.memory.read32(Data + 84):
+  if[Entries == 0 or Entries > 256 or (Size != 128 and Size != 256 and Size != 512)] (feed(dead):) else()
+  u32 Bytes = Entries * Size:
+  u32 Sectors = (Bytes + 511) / 512:
+  u32 ReservedSectors = Sectors:
+  if[ReservedSectors < 32] (ReservedSectors = 32:) else()
+  if[ReservedSectors >= LastDisk] (feed(dead):) else()
+  if[FirstUsable > LastUsable or FirstUsable < u64(2 + ReservedSectors) or LastUsable >= u64(LastDisk - ReservedSectors)] (feed(dead):) else()
+  if[TableLba < 2 or TableLba >= LastDisk or u64(Sectors) > u64(LastDisk) - TableLba] (feed(dead):) else()
+  if[HeaderLba == 1] (
+   if[TableLba + Sectors > FirstUsable] (feed(dead):) else()
+  ) else(
+   if[TableLba <= LastUsable] (feed(dead):) else()
+  )
+  feed(alive):
+ )
+
+ // Both headers already passed their own CRC, reciprocal location and usable-
+ // range checks. Only known GPT 1.0 headers participate in writable mounts.
+ silent status SameHeaders[usize A, usize B] (
+  feed(Kernel.memory.read32(A + 12) == 92 and Kernel.memory.read32(B + 12) == 92 and
+       Kernel.memory.read64(A + 40) == Kernel.memory.read64(B + 40) and
+       Kernel.memory.read64(A + 48) == Kernel.memory.read64(B + 48) and
+       Kernel.memory.read64(A + 56) == Kernel.memory.read64(B + 56) and
+       Kernel.memory.read64(A + 64) == Kernel.memory.read64(B + 64) and
+       Kernel.memory.read64(A + 80) == Kernel.memory.read64(B + 80) and
+       Kernel.memory.read32(A + 88) == Kernel.memory.read32(B + 88)):
+ )
+
+ silent status Entries[usize Header, u32 MirrorLba] (
+  Records = 0:
+  u64 FirstUsable = Kernel.memory.read64(Header + 40):
+  u64 LastUsable = Kernel.memory.read64(Header + 48):
+  u32 TableLba = u32(Kernel.memory.read64(Header + 72)):
+  u32 Size = Kernel.memory.read32(Header + 84):
+  u32 Bytes = Size * Kernel.memory.read32(Header + 80):
+  u32 Sectors = (Bytes + 511) / 512:
+  u32 Crc = Kernel.memory.read32(Header + 88):
+  u32 Rolling = 0xffffffff:
+  u32 Block = 0:
+  loop (
+   if[Block >= Sectors] (loop.end:) else()
+   if[not Function.call(Storage.Block:Media:ReadSector [u32(TableLba) + Block, Buffer])] (feed(dead):) else()
+   u32 Valid = Bytes - Block * 512:
+   if[Valid > 512] (Valid = 512:) else()
+   if[Mirrored] (
+    if[not Function.call(Storage.Block:Media:ReadSector [MirrorLba + Block,Buffer+512])] (Mirrored = dead:) else (
+     usize Word = 0:
+     loop (
+      if[Word >= usize(Valid)] (loop.end:) else()
+      if[Kernel.memory.read64(Data + Word) != Kernel.memory.read64(Data + 512 + Word)] (Mirrored = dead: loop.end:) else()
+      Word = Word + 8:
+     )
+    )
+   ) else()
+   Rolling = Function.call(Storage.Gpt:Table:Checksum [Rolling, Data, Valid]):
+   u32 Offset = 0:
+   loop (
+    if[Offset >= Valid] (loop.end:) else()
+    if[not Function.call(Storage.Gpt:Table:Add [Data + usize(Offset), FirstUsable, LastUsable])] (feed(dead):) else()
+    Offset = Offset + Size:
+   )
+   Block = Block + 1:
+  )
+  feed(Kernel.bits.not(Rolling) == Crc):
+ )
+
+ noticed u32 Scan[] (
+  Published = 0: Mirrored = dead:
+  u32 Sectors = Function.call(Storage.Block:Media:SectorCount []):
+  if[Sectors < 68] (feed(0):) else()
+  if[Buffer == 0] (
+   Buffer = Function.call(Memory:Dma:Allocate [8192, 4096]):
+   if[Buffer == 0] (feed(0):) else()
+   Data = Function.call(Memory:Dma:Virtual [Buffer]):
+  ) else()
+  if[not Function.call(Storage.Block:Media:ReadSector [0, Buffer])] (feed(0):) else()
+  if[Kernel.memory.read16(Data + 510) != 0xaa55] (feed(0):) else()
+  u32 Last = Sectors - 1:
+  // Require the protective entry. The MBR fields are potentially unaligned.
+  status Protective = dead: status StandardMbr = alive: u32 Used = 0: u32 I = 0:
+  loop (
+   if[I >= 4] (loop.end:) else()
+   usize At = Data + 446 + usize(I) * 16:
+   if[Kernel.memory.read8(At) != 0] (StandardMbr = dead:) else()
+   if[Kernel.memory.read8(At + 4) != 0] (Used = Used + 1:) else (
+    if[Function.call(Storage.Gpt:Table:Little32 [At + 8]) != 0 or Function.call(Storage.Gpt:Table:Little32 [At + 12]) != 0] (StandardMbr = dead:) else()
+   )
+   if[Kernel.memory.read8(At + 4) == 0xee] (
+    u32 Begin = Function.call(Storage.Gpt:Table:Little32 [At + 8]):
+    u32 Extent = Function.call(Storage.Gpt:Table:Little32 [At + 12]):
+    if[Begin == 1 and (Extent == Last or Extent == 0xffffffff)] (Protective = alive:) else()
+    if[Extent != Last] (StandardMbr = dead:) else()
+   ) else()
+   I = I + 1:
+  )
+  if[not Protective] (feed(0):) else()
+  status Primary = Function.call(Storage.Gpt:Table:ReadHeader [1, Last, Last]):
+  usize Saved = Data + 1024:
+  if[Primary] (
+   Kernel.memory.write64(Saved + 8, Kernel.memory.read64(Data + 8)):
+   usize Word = 40:
+   loop (
+    if[Word >= 96] (loop.end:) else()
+    Kernel.memory.write64(Saved + Word, Kernel.memory.read64(Data + Word)):
+    Word = Word + 8:
+   )
+  ) else()
+  status Backup = Function.call(Storage.Gpt:Table:ReadHeader [Last, 1, Last]):
+  status Ok = dead:
+  if[Primary] (
+   u32 MirrorLba = 0:
+   if[Backup and Used == 1 and StandardMbr and Function.call(Storage.Gpt:Table:SameHeaders [Saved, Data])] (
+    MirrorLba = u32(Kernel.memory.read64(Data + 72)): Mirrored = alive:
+   ) else()
+   Ok = Function.call(Storage.Gpt:Table:Entries [Saved, MirrorLba]):
+  ) else()
+  if[not Ok] (
+   Mirrored = dead:
+   if[not Backup or not Function.call(Storage.Gpt:Table:ReadHeader [Last, 1, Last])] (feed(0):) else()
+   if[not Function.call(Storage.Gpt:Table:Entries [Data, 0])] (feed(0):) else()
+   Kernel.serial.write("ZOS_GPT_BACKUP\n"):
+  ) else()
+  Published = Records:
+  Kernel.serial.write("ZOS_GPT partitions="): Kernel.serial.number(Published): Kernel.serial.write("\n"):
+  feed(Published):
+ )
+)

@@ -1,0 +1,102 @@
+zsharp = type.script
+
+// Cold Realtek ROMs answer Read Local Version before the radio is operational.
+noticed room Firmware[] (
+ // 1/2 read ROM, 3/4 download one fragment, 5/6 verify version, 7 failed.
+ u32 Phase = 0: u32 Rom = 0: u32 Number = 0: u8 Index = 0: u32 Wait = 0:
+ u32 Chip = 0:
+ silent u32 Family[u32 Id] (
+  if[Id == 0x0bdab00e] (feed(0x8821):) else if[Id == 0x0489e112] (feed(0x8851):) else()
+  if[Id == 0x23570604 or Id == 0x0b05190e or Id == 0x25508761 or Id == 0x0bda8771 or
+     Id == 0x66558771 or Id == 0x7392c611 or Id == 0x2b898761] (feed(0x8761):) else()
+  feed(0):
+ )
+ noticed status Supports[u32 Id] (feed(Function.call(Drivers.RealtekBluetooth:Firmware:Family [Id]) != 0):)
+ noticed status Busy[] (feed(Phase > 0 and Phase < 7):)
+ noticed status Failed[] (feed(Phase == 7):)
+ noticed brain Reset[u32 Id] (Chip = Function.call(Drivers.RealtekBluetooth:Firmware:Family [Id]): Phase = 0: Rom = 0: Number = 0: Index = 0: Wait = 0:)
+ noticed brain Fail[] (
+  Phase = 7: Function.call(Drivers.Bluetooth:Radio:Notify []):
+  Kernel.serial.write("ZOS_BT_FIRMWARE_FAILED fragment="): Kernel.serial.number(Number): Kernel.serial.write("\n"):
+ )
+ silent u32 Fragment[u32 Id, u32 Version, u32 Part, usize To] import[zos_bt_fw_fragment]:
+ // Return true while this event belongs to firmware initialization. Once
+ // verification succeeds, the normal HCI version handler marks the radio ready.
+ noticed status Event[usize E, u32 Length] (
+  if[Phase == 7] (feed(alive):) else()
+  if[Length < 6 or Kernel.memory.read8(E) != 0x0e] (feed(dead):) else()
+  u16 Op = Kernel.memory.read16(E + 3):
+  u8 Code = Kernel.memory.read8(E + 5):
+  if[Phase == 0 and Op == 0x1001 and Length == 14 and Code == 0] (
+   if[Chip == 0x8851] (
+    if[Kernel.memory.read16(E + 10) != 93] (Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):) else()
+    if[Kernel.memory.read16(E + 12) != 0x8851] (feed(dead):) else()
+    if[Kernel.memory.read8(E + 6) != 12 or Kernel.memory.read16(E + 7) != 11] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+    ) else()
+   ) else if[Chip == 0x8761] (
+    if[Kernel.memory.read16(E + 10) != 93 or Kernel.memory.read16(E + 12) == 0 or Kernel.memory.read16(E + 12) == 65535] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+    ) else()
+    if[Kernel.memory.read16(E + 12) != 0x8761] (feed(dead):) else()
+    if[Kernel.memory.read8(E + 6) != 10 or Kernel.memory.read16(E + 7) != 11] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+    ) else()
+   ) else if[Chip != 0x8821 or Kernel.memory.read8(E + 6) != 8 or Kernel.memory.read16(E + 7) != 12 or
+      Kernel.memory.read8(E + 9) != 8 or Kernel.memory.read16(E + 10) != 93 or Kernel.memory.read16(E + 12) != 0x8821] (feed(dead):) else()
+   Phase = 1: Wait = 0:
+   Kernel.serial.write("ZOS_BT_FIRMWARE_STOCK_ROM\n"): feed(alive):
+  ) else if[Phase == 2 and Op == 0xfc6d] (
+   if[Length != 7 or Code != 0] (Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):) else()
+   Rom = u32(Kernel.memory.read8(E + 6)):
+   if[(Chip == 0x8851 and Rom != 0) or (Chip == 0x8821 and Rom != 1) or (Chip == 0x8761 and Rom > 1)] (
+    Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+   ) else()
+   Number = 0: Phase = 3: Wait = 0: feed(alive):
+  ) else if[Phase == 4 and Op == 0xfc20] (
+   if[Length != 7 or Code != 0 or Kernel.bits.and(u32(Kernel.memory.read8(E + 6)),u32(127)) != u32(Index) % 128] (
+    Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+   ) else()
+   Number = Number + 1: Wait = 0:
+   if[Index >= 128] (Phase = 5:) else (Phase = 3:)
+   feed(alive):
+  ) else if[Phase == 6 and Op == 0x1001] (
+   if[Length != 14 or Code != 0 or Kernel.memory.read16(E + 10) != 93] (
+    Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+   ) else()
+   if[Chip == 0x8761] (
+    if[Kernel.memory.read16(E + 7) != 0xdfc6 or Kernel.memory.read16(E + 12) != 0xd922] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+    ) else()
+    Phase = 0: Kernel.serial.write("ZOS_BT_FIRMWARE_READY RTL8761BU\n"): feed(dead):
+   ) else if[Chip == 0x8851] (
+    u16 Subversion = Kernel.memory.read16(E + 12):
+    if[Subversion == 0x8851 or Subversion == 0 or Subversion == 65535] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+    ) else()
+    Phase = 0: Kernel.serial.write("ZOS_BT_FIRMWARE_READY RTL8851BU rev="): Kernel.serial.number(Kernel.memory.read16(E + 7)):
+    Kernel.serial.write(" subversion="): Kernel.serial.number(Subversion): Kernel.serial.write("\n"): feed(dead):
+   ) else if[Kernel.memory.read16(E + 7) != 0x75b8 or Kernel.memory.read16(E + 12) != 0xf098] (
+    Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(alive):
+   ) else()
+   Phase = 0: Kernel.serial.write("ZOS_BT_FIRMWARE_READY 75b8f098\n"): feed(dead):
+  ) else()
+  feed(Function.call(Drivers.RealtekBluetooth:Firmware:Busy [])):
+ )
+ // Build the next command outside the interrupt dispatcher. Publish its wait
+ // state before ringing EP0, since completion can run inside a control transfer.
+ noticed u32 Next[usize To, status Credit] (
+  if[not Function.call(Drivers.RealtekBluetooth:Firmware:Busy [])] (feed(0):) else()
+  Wait = Wait + 1:
+  if[Wait >= 512] (Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(0):) else()
+  if[not Credit] (feed(0):) else()
+  if[Phase == 1] (Kernel.memory.write16(To,0xfc6d): Phase = 2:) else if[Phase == 5] (
+   Kernel.memory.write16(To,0x1001): Phase = 6:
+  ) else if[Phase == 3] (
+   u32 N = Function.call(Drivers.RealtekBluetooth:Firmware:Fragment [Chip,Rom,Number,To]):
+   if[N < 4 or N > 256] (Function.call(Drivers.RealtekBluetooth:Firmware:Fail []): feed(0):) else()
+   Index = Kernel.memory.read8(To + 3): Phase = 4: Wait = 0: feed(N):
+  ) else (feed(0):)
+  Kernel.memory.write8(To + 2,0): Wait = 0: feed(3):
+ )
+)

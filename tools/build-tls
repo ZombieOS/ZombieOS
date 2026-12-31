@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The host launcher resolves Zig on PATH and captures its version.
+set -euo pipefail
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+zig=${ZOS_ZIG:-zig}
+output= test_root= test_app_root=
+while (($#)); do
+    case "$1" in
+        --zig) zig=$2 ;;
+        --output) output=$2 ;;
+        --test-root-der) test_root=$2 ;;
+        --test-app-root-der) test_app_root=$2 ;;
+        *) echo "Unknown TLS build option: $1" >&2; exit 2 ;;
+    esac
+    shift 2
+done
+: "${output:?Missing --output object path}"
+zig=$(realpath -- "$(command -v -- "$zig")")
+version=$("$zig" version)
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+exec "${ZOS_ZSHARP:-${ZSHARP:-zsharp}}" run "$dir/Packages/Tls.zsharp" -- \
+    "$dir/../native/tls" "$zig" "$version" "${ZIG_LIB_DIR:-${zig%/*}/lib}" \
+    "$(realpath -m -- "$output")" "$test_root" "$test_app_root"

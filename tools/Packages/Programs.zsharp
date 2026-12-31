@@ -1,0 +1,59 @@
+zsharp = type.script
+
+noticed room Programs[] (
+ import ZSharp.CLI():
+
+ silent text() Archive = ["-chf", "", "--exclude=Packages", "--exclude=Bytecode", "--exclude=.zsharp", "--exclude=.ztemp", "-C", "", "."]:
+ silent text() Extract = ["-xf", "", "-C", ""]:
+ silent text() Compile = ["compile", "", "-o", ""]:
+ silent text() Check = ["check-bytecode", ""]:
+ silent text() Package = ["package", "", "", ""]:
+ silent text() Move = ["-fT", "--", "", ""]:
+
+ silent brain Build[text Root, text Scratch, text Compiler, text Version, text Name, text Kind] (
+  text Project = Path.join(Scratch, Name):
+  FS.makeDirectories(Project):
+  Archive.set[1] = Path.join(Scratch, "source.tar"):
+  Archive.set[7] = Path.join(Path.join(Root, "Packages"), Name):
+  CLI.check("tar", Archive):
+  Extract.set[1] = Archive[1]:
+  Extract.set[3] = Project:
+  CLI.check("tar", Extract):
+
+  // Gen 2 embeds the action callback automatically. Gen 1 needs an explicit asset.
+  if[Name == "ColorLab" and Regex.test(Version, "^Z# 1[.]")] (
+   FS.makeDirectories(Path.join(Project, "Bytecode")):
+   Compile.set[1] = Path.join(Project, "Actions.zsharp"):
+   Compile.set[3] = Path.join(Project, "Bytecode/Actions.zbc.bin"):
+   CLI.check(Compiler, Compile):
+   Check.set[1] = Compile[3]:
+   CLI.check(Compiler, Check):
+  ) else()
+  Package.set[1] = Kind:
+  Package.set[2] = Project:
+  Package.set[3] = Name:
+  CLI.check(Compiler, Package):
+  text Artifact = Path.join(Path.join(Project, "Packages"), Name + ".z" + Kind):
+  if[FS.readHex(Artifact, 0, 1) == ""] (
+   CLI.error("Empty compiled package: " + Artifact):
+   CLI.exit(1):
+  ) else()
+ )
+
+ silent brain Publish[text Scratch, text Output, text Name, text Suffix] (
+  text FileName = Name + "." + Suffix:
+  Move.set[2] = Path.join(Path.join(Path.join(Scratch, Name), "Packages"), FileName):
+  Move.set[3] = Path.join(Output, FileName):
+  CLI.check("mv", Move):
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 5] (CLI.exit(2):) else()
+  Function.call(Programs:Programs:Build [Args[0], Args[1], Args[2], Args[3], "ColorLab", "app"]):
+  Function.call(Programs:Programs:Build [Args[0], Args[1], Args[2], Args[3], "LimeCatch", "game"]):
+  // Both builds and checks must finish before either old package is replaced.
+  Function.call(Programs:Programs:Publish [Args[1], Args[4], "ColorLab", "zapp"]):
+  Function.call(Programs:Programs:Publish [Args[1], Args[4], "LimeCatch", "zgame"]):
+ )
+)

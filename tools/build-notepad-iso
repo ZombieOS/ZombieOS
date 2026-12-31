@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Bundle this checkout's normal NotesOS app into a copy of the matching OS.
+set -euo pipefail
+component=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+if [[ -f $component/Kernel.zkern ]]; then
+    app=$component/Packages/NotesOS
+else
+    app=$component
+fi
+if (( $# > 2 )); then
+    echo 'Usage: tools/build-notepad-iso [ZOMBIEOS_CHECKOUT [OUTPUT_DIRECTORY]]' >&2
+    exit 2
+fi
+host=$(cd -- "${1:-$component/../ZombieOS}" && pwd -P)
+if [[ ! -f $host/Kernel.zkern || ! -x $host/native/zos-cc || ! -x $host/tools/iso-layout ]]; then
+    echo "Expected a ZombieOS kernel checkout at $host" >&2
+    exit 1
+fi
+out=${2:-$component/build}
+mkdir -p -- "$out"
+out=$(cd -- "$out" && pwd -P)
+name=$("$host/tools/iso-name")
+# Stage on the output filesystem so the final rename is atomic.
+work=$(mktemp -d -- "$out/.notepad-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+stage=$work/source
+mkdir -p -- "$stage"
+exclude=(--exclude=./.git --exclude=./build --exclude=./ZombieOS.iso --exclude=./ZombieOS.iso.build --exclude=./Packages/NotesOS --exclude=__pycache__)
+if [[ $work == "$host"/* ]]; then
+    exclude+=("--exclude=./${work#"$host/"}")
+fi
+tar -C "$host" "${exclude[@]}" -cf - . | tar -C "$stage" -xf -
+unset ZOS_LIVE_PACKAGE ZOS_TEST_TLS_ROOT_DER
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+export ZOS_ZSHARP=${ZOS_ZSHARP:-${ZSHARP:-zsharp}}
+"$ZOS_ZSHARP" run "$host/tools/Packages/Build.zsharp" -- "$ZOS_ZSHARP" "$stage" "$work/$name" "$app"
+mv -fT -- "$work/$name" "$out/$name"
+printf '%s\n' "$out/$name"

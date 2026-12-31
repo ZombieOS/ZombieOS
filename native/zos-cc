@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Link Z#'s freestanding kernel with the ZombieOS platform and device drivers.
+set -euo pipefail
+native=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+project=${native%/*}
+tools=$project/tools
+source "$native/tool-command.sh"
+target_cc=${ZOS_TARGET_CC:-cc}
+split_command "$target_cc"
+compiler=("${TOOL_COMMAND[@]}")
+probe_options=()
+probe_defines=()
+if [[ ${1:-} == --test-chromium-component ]]; then
+    shift
+    probe_options+=(--test-chromium-component)
+    probe_defines+=(-DZOS_TEST_CHROMIUM_COMPONENT)
+fi
+for arg in "$@"; do
+    if [[ $arg == --version ]]; then
+        exec "${compiler[@]}" "$@"
+    fi
+done
+
+args=("$@")
+sources=()
+runtimes=()
+headers=()
+for ((i=0; i<${#args[@]}; ++i)); do
+    arg=${args[i]}
+    case ${arg##*/} in
+        kernel.c) sources+=("$i") ;;
+        kernel_runtime.c) runtimes+=("$i") ;;
+    esac
+    case $arg in
+        -I) include=${args[i+1]-} ;;
+        -I*) include=${arg#-I} ;;
+        *) continue ;;
+    esac
+    if [[ -n $include && -f $include/zsharp_kernel_runtime.h ]]; then
+        headers+=("$include")
+    fi
+done
+
+require_one() {
+    if (( $1 != 1 )); then
+        printf 'Expected one %s at the freestanding link (found %s).\n' "$2" "$1" >&2
+        exit 1
+    fi
+}
+require_one "${#sources[@]}" 'Z# generated translation unit'
+require_one "${#runtimes[@]}" 'framebuffer runtime'
+require_one "${#headers[@]}" 'Z# runtime SDK header directory'
+
+build_dir=$(cd -- "$(dirname -- "${args[sources[0]]}")" && pwd -P)
+user_image=$build_dir/user_image.c
+zsharp=${ZOS_ZSHARP:-zsharp}
+
+"$tools/build-programs" --zsharp "$zsharp" --output "$build_dir/Programs"
+ZOS_ZSHARP="$zsharp" "$project/Packages/NotesOS/tools/build-app" "$build_dir/Programs/NotesOS.zapp"
+"$tools/build-optional-bundle" --programs "$build_dir/Programs" \
+    --output "$build_dir/optional-apps.zip" --catalog "$build_dir/optional_release.c"
+"$tools/build-probe" --zsharp "$zsharp" --cc "$target_cc" --headers "${headers[0]}" --output "$user_image" "${probe_options[@]}"
+tls_args=(--zig "${ZOS_ZIG:-zig}" --output "$build_dir/release-tls.o")
+if [[ -n ${ZOS_TEST_TLS_ROOT_DER:-} ]]; then
+    echo 'Building a test ISO with a replacement TLS root.' >&2
+    tls_args+=(--test-root-der "$ZOS_TEST_TLS_ROOT_DER")
+fi
+"$tools/build-tls" "${tls_args[@]}"
+args+=("${probe_defines[@]}")
+
+# Link the compiler's translation unit unchanged with the OS runtime.
+args[${runtimes[0]}]=$native/fluent_runtime.c
+# Limine holds both the executable file and the mapped kernel for the
+# installer. Keep unused code and alignment padding out of both copies.
+args+=(-Os -ffunction-sections -fdata-sections -Wl,--gc-sections)
+args+=("$native/core_catalog.c" "$native/catalog.c" -I "$native"
+    "$native/bundled_apps.c" "-Wa,-I,$build_dir/Programs"
+    "$build_dir/optional_release.c" "$native/optional_bundle.c"
+    "$native/desktop_pages.c" "$native/apps_shell.c" "$native/package.c" "$native/sha256.c" "$native/app_vm.c"
+    "$native/bt_firmware.c"
+    "$native/a2dp.c" "$native/bt_sdp.c" "$native/bt_sbc.c" "$native/uvc.c" "$native/hid_pointer.c" "$native/checked_memory.c" "$native/installed_apps.c" "$native/fat_write.c"
+    "$native/exfat.c" "$native/ext_writer.c" "$native/ext_journal.c"
+    "$native/fluent_font.c"
+    -Wl,--wrap=zk_graphics_text -Wl,--wrap=zk_graphics_number
+    "$native/network.c" "$native/tcp.c" "$native/web_platform.c" "$native/wlan_station.c" "$native/rndis_wlan.c"
+    "$native/rtl8821ce_phy.c" "$native/rtl8821ce_mac.c" "$native/rtl8821cu.c"
+    "$native/rtl8851be.c" "$native/rtl8851be_rom.c" "$native/rtl8851be_fw.c" "$native/rtl8851be_role.c"
+    "$native/rtl8851be_device.c" "$native/rtl8851be_pci.c" "$native/rtl8851be_phy.c" "$native/rtl8851be_mac.c"
+    "$native/rtl8851be_power.c"
+    "$native/app_module.c" "$native/app_rv32.c" "$native/app_stream.c" "$native/media_audio.c"
+    "$native/app_io.c" "$native/app_io_switch.S"
+    "$native/bundle_http.c" "$native/tls_policy.c" "$native/tls_frame.S" "$build_dir/release-tls.o"
+    "$user_image" "$native/user.c" "$native/user_elf.c" "$native/user.S"
+    "$native/install.c" "$native/platform.c" "$native/rtl8821ce.c" "$native/rtl8821ce_fw.c" "$native/rtl8821ce_pcie.c"
+    "$native/firmware/realtek/wlan.S" "-Wa,-I,$native/firmware/realtek" "$native/hardening.c" "$native/idle.c"
+    -Wl,--wrap=zsharp_kernel_main -Wl,--wrap=zk_time_sleep_ms -Wl,-z,noexecstack
+    "$native/lock_art.c" "$native/backdrop.c"
+    '-Wl,--defsym=__zos_text_begin=ADDR(.text)' '-Wl,--defsym=__zos_text_end=ADDR(.text)+SIZEOF(.text)'
+    '-Wl,--defsym=__zos_ro_begin=ADDR(.rodata)' '-Wl,--defsym=__zos_ro_end=ADDR(.rodata)+SIZEOF(.rodata)'
+    '-Wl,--defsym=__zos_data_begin=ADDR(.data)' '-Wl,--defsym=__zos_data_end=ADDR(.bss)+SIZEOF(.bss)')
+exec "${compiler[@]}" "${args[@]}"

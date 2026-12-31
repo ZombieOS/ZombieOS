@@ -1,0 +1,40 @@
+zsharp = type.script
+
+// Borrow a single Realtek image directly from the retained boot file.
+// The WLAN trailer follows the Bluetooth trailer on live and installed media.
+noticed room BluetoothAssets[] (
+    record Directory[packed, size=24] (
+        u32 Offsets[6] at 0:
+    )
+
+    noticed usize Find[u32 Index, out[usize] Length] export[zos_bt_asset] (
+        if[Length == 0] (feed(0):) else()
+        Kernel.ram.write64(Length, 0):
+        usize End = Kernel.asset.fileSize():
+        if[Index >= 5 or End < 16] (feed(0):) else()
+        usize Wlan = Kernel.asset.fileSlice(End - 16, 16):
+        // ZOS51FW1, followed by the length and version.
+        if[Wlan == 0 or Kernel.ram.read64(Wlan) != 0x3157463135534f5a] (feed(0):) else()
+        usize Skip = Kernel.ram.read32(Wlan + 8):
+        if[Skip > End - 16] (feed(0):) else()
+        End = End - 16 - Skip:
+        if[End < 12] (feed(0):) else()
+        usize Trailer = Kernel.asset.fileSlice(End - 12, 12):
+        // ZOSBTFW1. Offsets are relative to the start of the directory.
+        if[Trailer == 0 or Kernel.ram.read64(Trailer) != 0x3157465442534f5a] (feed(0):) else()
+        usize Total = Kernel.ram.read32(Trailer + 8):
+        usize Header = Kernel.layout.sizeOf(Directory):
+        if[Total < Header or Total > End - 12] (feed(0):) else()
+        usize Start = End - 12 - Total:
+        usize Dir = Kernel.asset.fileSlice(Start, Header):
+        if[Dir == 0 or Kernel.ram.read32(Dir) != Header or Kernel.ram.read32(Dir + 20) != Total] (feed(0):) else()
+        usize Entry = Dir + usize(Index) * 4:
+        usize First = Kernel.ram.read32(Entry):
+        usize Last = Kernel.ram.read32(Entry + 4):
+        if[First < Header or First >= Last or Last > Total] (feed(0):) else()
+        usize Image = Kernel.asset.fileSlice(Start + First, Last - First):
+        if[Image == 0] (feed(0):) else()
+        Kernel.ram.write64(Length, Last - First):
+        feed(Image):
+    )
+)

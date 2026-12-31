@@ -1,0 +1,108 @@
+zsharp = type.script
+
+// The desktop and Start share one enumeration. IDs 64..190 identify catalog
+// slots; the six shell applications use their stable OpenItem IDs.
+noticed room Apps[] (
+ usize Records = 0:
+ u8 Total = 6:
+ u8 Pins = 0:
+ u32 CatalogSize = 0:
+ usize FirstKey = 0:
+ status Initialized = dead:
+ status Defaults = alive:
+
+ noticed brain Invalidate[] (Initialized = dead:)
+ noticed brain GuestReset[] (Pins = 0: Defaults = alive: Initialized = dead:)
+ noticed brain Refresh[] (
+  u32 Count = Function.call(Apps.Catalog:Files:Count []):
+  usize Key = 0:
+  if[Count > 0] (Key = Function.call(Apps.Catalog:Files:Key [0]):) else()
+  if[Count != CatalogSize or Key != FirstKey] (
+   // A live preview can switch to the downloaded catalog during setup.
+   CatalogSize = Count: FirstKey = Key: Initialized = dead: Defaults = alive: Pins = 0:
+  ) else if[Initialized] (feed:) else()
+  if[Records == 0] (
+   usize P = Function.call(Memory:Dma:Allocate [256,8]):
+   if[P == 0] (feed:) else()
+   Records = Function.call(Memory:Dma:Virtual [P]):
+  ) else()
+  Total = 6:
+  u32 I = 0:
+  loop (
+   if[I >= Count or I >= 127] (loop.end:) else()
+   if[Function.call(AppList:List:Available [I])] (
+    Kernel.memory.write8(Records + usize(Total - 6), u8(64 + I)):
+    Total = Total + 1:
+    if[Defaults and Pins < 2] (
+     Kernel.memory.write8(Records + 128 + usize(Pins), u8(64 + I)):
+     Pins = Pins + 1:
+    ) else()
+   ) else()
+   I = I + 1:
+  )
+  Defaults = dead:
+  Initialized = alive:
+ )
+ noticed u8 Count[] (Function.call(Launcher:Apps:Refresh []): feed(Total):)
+ noticed u8 Item[u8 Ordinal] (
+  if[Ordinal < 3] (feed(2 - Ordinal):) else if[Ordinal < 6] (feed(Ordinal + 7):) else if[Ordinal < Total] (
+   feed(Kernel.memory.read8(Records + usize(Ordinal - 6))):
+  ) else()
+  feed(255):
+ )
+ noticed u8 PinCount[] (feed(Pins):)
+ noticed u8 Pin[u8 N] (
+  if[N < Pins] (feed(Kernel.memory.read8(Records + 128 + usize(N))):) else()
+  feed(255):
+ )
+ silent u8 FindPin[u8 Item] (
+  u8 I = 0:
+  loop (
+   if[I >= Pins] (feed(255):) else if[Function.call(Launcher:Apps:Pin [I]) == Item] (feed(I):) else()
+   I = I + 1:
+  )
+  feed(255):
+ )
+ noticed status Pinned[u8 Item] (feed(Function.call(Launcher:Apps:FindPin [Item]) != 255):)
+ noticed brain RemovePin[u8 Item] (
+  u8 N = Function.call(Launcher:Apps:FindPin [Item]):
+  if[N >= Pins] (feed:) else()
+  Pins = Pins - 1:
+  loop (
+   if[N >= Pins] (loop.end:) else()
+   Kernel.memory.write8(Records + 128 + usize(N),Kernel.memory.read8(Records + 129 + usize(N))):
+   N = N + 1:
+  )
+ )
+ noticed brain TogglePin[u8 Item] (
+  if[Item < 64 or Item > 190 or Records == 0] (feed:) else()
+  if[Function.call(Launcher:Apps:Pinned [Item])] (Function.call(Launcher:Apps:RemovePin [Item]):) else if[Pins < 127 and Function.call(AppList:List:Available [u32(Item - 64)])] (
+   Kernel.memory.write8(Records + 128 + usize(Pins),Item):
+   Pins = Pins + 1:
+  ) else()
+  Kernel.serial.write("ZOS_START_PINS count="): Kernel.serial.number(u64(Pins)): Kernel.serial.write("\n"):
+ )
+ noticed u8 Category[u8 Item] (
+  if[Item >= 64 and Item <= 190] (feed(Function.call(Apps.Catalog:Files:Category [u32(Item - 64)])):) else()
+  if[Item == 0] (feed(1):) else if[Item == 11] (feed(5):) else if[Item == 12] (feed(6):) else()
+  feed(7):
+ )
+ noticed brain Tile[u8 Item, usize X, usize Y, usize W, usize H, status Focused] (
+  u32 Light = 0xeef7f1:
+  if[Focused] (
+   Function.call(Taskbar:Chrome:Round [X,Y,W,H,0x62806e]):
+   Function.call(Taskbar:Chrome:Round [X + 1,Y + 1,W - 2,H - 2,0x324f40]):
+  ) else()
+  u8 Art = Item:
+  if[Item >= 64] (Art = Function.call(AppList:List:Icon [u32(Item - 64),Function.call(Apps.Catalog:Files:Kind [u32(Item - 64)])]):) else()
+  Function.call(Taskbar:Chrome:Icon [Art,X + W / 2 - 14,Y + (H - 46) / 2]):
+  usize TextY = Y + (H - 46) / 2 + 33:
+  if[Item >= 64] (Function.call(AppList:List:TileName [u32(Item - 64),X,TextY,W]):) else if[Item == 2] (
+   Kernel.graphics.text(X + W / 2 - 18,TextY,"FileOS",Light,13):
+  ) else if[Item == 1] (Kernel.graphics.text(X + W / 2 - 31,TextY,"SettingsOS",Light,13):) else if[Item == 0] (
+   Kernel.graphics.text(X + W / 2 - 25,TextY,"Ball Drop",Light,13):
+  ) else if[Item == 10] (Kernel.graphics.text(X + W / 2 - 40,TextY,"Task Manager",Light,13):) else if[Item == 11] (
+   Kernel.graphics.text(X + W / 2 - 25,TextY,"NotesOS",Light,13):
+  ) else (Kernel.graphics.text(X + W / 2 - 30,TextY,"CameraOS",Light,13):)
+ )
+)

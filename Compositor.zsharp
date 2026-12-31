@@ -1,0 +1,23 @@
+zsharp = type.script
+
+noticed room Canvas[] (
+ silent brain StartBuffer[usize DmaBase, usize DmaEnd, usize DmaUsed] import[zos_ui_begin]:
+ // All frames, including the lock screen, share one RAM target.
+ noticed brain Begin[] (
+  Function.call(Memory:Dma:Start []):
+  Function.call(Compositor:Canvas:StartBuffer [Function.call(Memory:Dma:ReservedBegin []), Function.call(Memory:Dma:ReservedEnd []), Function.call(Memory:Dma:Used [])]):
+ )
+ // Active scanouts are arranged left-to-right. Field 5 maps desktop X to a head.
+ noticed usize Output[u32 Index, u32 Field] import[zos_ui_output]:
+ noticed usize PrimaryWidth[] (feed(Function.call(Compositor:Canvas:Output [0,1])):)
+ noticed usize PrimaryHeight[] (feed(Function.call(Compositor:Canvas:Output [0,2])):)
+ noticed u32 HeadAt[usize X] (feed(u32(Function.call(Compositor:Canvas:Output [u32(X),5]))):)
+ noticed brain Full[] import[zos_ui_full]:
+ noticed brain Present[] import[zos_ui_present]:
+ noticed brain Viewport[usize X, usize Y, usize Width, usize Height] import[zos_ui_viewport]:
+ noticed brain Clip[usize X, usize Y, usize Width, usize Height] import[zos_ui_clip]:
+ noticed brain Damage[usize X, usize Y, usize Width, usize Height] import[zos_ui_damage]:
+ noticed brain CloseGame[] import[zos_ui_close_game]:
+ noticed brain Game[] import[zos_ui_game]:
+ noticed brain BlitGame[usize X, usize Y, usize Width, usize Height] import[zos_ui_blit_game]:
+)

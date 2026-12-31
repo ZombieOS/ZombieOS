@@ -1,0 +1,105 @@
+zsharp = type.script
+
+// FAT32 EFI system partition for the installer template. The caller owns a
+// zero-initialized volume and completes one volume before starting the next.
+noticed room Volume[] (
+ usize Base = 0:
+ usize Next = 2:
+ usize Sector = 512:
+ usize Reserved = 32:
+ usize FatSectors = 552:
+ usize VolumeSectors = 71680:
+
+ silent brain Copy[usize Destination, usize Source, usize Bytes] (
+  usize I = 0:
+  loop (
+   if[Bytes - I < 8] (loop.end:) else()
+   Kernel.ram.write64(Destination + I, Kernel.ram.read64(Source + I)):
+   I = I + 8:
+  )
+  loop (
+   if[I == Bytes] (loop.end:) else()
+   Kernel.ram.write8(Destination + I, Kernel.ram.read8(Source + I)):
+   I = I + 1:
+  )
+ )
+
+ noticed u32 Start[usize Address, usize Bytes] export[zos_volume_start] (
+  Base = 0:
+  Next = 2:
+  if[Address == 0 or Bytes != VolumeSectors * Sector] (feed(0):) else()
+  if[Address > Kernel.bits.not(usize(0)) - Bytes] (feed(0):) else()
+  Base = Address:
+
+  Kernel.ram.write16(Base, 0x58eb):
+  Kernel.ram.write8(Base + 2, 0x90):
+  Kernel.ram.write64(Base + 3, 0x534f4549424d4f5a): // OEM name "ZOMBIEOS".
+  Kernel.ram.write16(Base + 11, u16(Sector)):
+  Kernel.ram.write8(Base + 13, 1):
+  Kernel.ram.write16(Base + 14, u16(Reserved)):
+  Kernel.ram.write8(Base + 16, 2):
+  Kernel.ram.write8(Base + 21, 0xf8):
+  Kernel.ram.write16(Base + 24, 63):
+  Kernel.ram.write16(Base + 26, 255):
+  Kernel.ram.write32(Base + 28, 4096): // Start LBA on the installed disk.
+  Kernel.ram.write32(Base + 32, u32(VolumeSectors)):
+  Kernel.ram.write32(Base + 36, u32(FatSectors)):
+  Kernel.ram.write32(Base + 44, 2): // Root directory cluster.
+  Kernel.ram.write16(Base + 48, 1): // FSInfo sector.
+  Kernel.ram.write16(Base + 50, 6): // Backup boot sector.
+  Kernel.ram.write8(Base + 64, 0x80):
+  Kernel.ram.write8(Base + 66, 0x29):
+  Kernel.ram.write32(Base + 67, 0x5a4f5332):
+  // Eleven-byte volume label "ZOMBIEOS   " and eight-byte type "FAT32   ".
+  Kernel.ram.write64(Base + 71, 0x534f4549424d4f5a):
+  Kernel.ram.write64(Base + 79, 0x3233544146202020):
+  Kernel.ram.write16(Base + 87, 0x2020):
+  Kernel.ram.write8(Base + 89, 0x20):
+  Kernel.ram.write16(Base + 510, 0xaa55):
+  Function.call(Volume:Volume:Copy [Base + 6 * Sector, Base, Sector]):
+  usize Fat = Base + Reserved * Sector:
+  Kernel.ram.write32(Fat, 0x0ffffff8):
+  Kernel.ram.write32(Fat + 4, 0x0fffffff):
+  feed(1):
+ )
+
+ noticed u32 Allocate[usize Size, usize Content] export[zos_volume_allocate] (
+  if[Base == 0] (feed(0):) else()
+  usize DataStart = Reserved + 2 * FatSectors:
+  usize Available = VolumeSectors - DataStart + 2 - Next:
+  // Check capacity before rounding up to avoid overflow on an invalid size.
+  if[Available == 0 or Size > Available * Sector] (feed(0):) else()
+  if[Content != 0 and Size > Kernel.bits.not(usize(0)) - Content] (feed(0):) else()
+  usize Count = (Size + Sector - 1) / Sector:
+  if[Count == 0] (Count = 1:) else()
+  usize First = Next:
+  Next = Next + Count:
+  usize Fat = Base + Reserved * Sector:
+  usize Cluster = First:
+  loop (
+   if[Cluster + 1 == Next] (loop.end:) else()
+   Kernel.ram.write32(Fat + 4 * Cluster, u32(Cluster + 1)):
+   Cluster = Cluster + 1:
+  )
+  Kernel.ram.write32(Fat + 4 * Cluster, 0x0fffffff):
+  if[Content != 0] (
+   Function.call(Volume:Volume:Copy [Base + (DataStart + First - 2) * Sector, Content, Size]):
+  ) else()
+  feed(u32(First)):
+ )
+
+ noticed u32 Finish[] export[zos_volume_finish] (
+  if[Base == 0] (feed(0):) else()
+  usize DataStart = Reserved + 2 * FatSectors:
+  usize Info = Base + Sector:
+  Kernel.ram.write32(Info, 0x41615252):
+  Kernel.ram.write32(Info + 484, 0x61417272):
+  Kernel.ram.write32(Info + 488, u32(VolumeSectors - DataStart + 2 - Next)):
+  Kernel.ram.write32(Info + 492, u32(Next)):
+  Kernel.ram.write32(Info + 508, 0xaa550000):
+  Function.call(Volume:Volume:Copy [Base + 7 * Sector, Info, Sector]):
+  usize Fat = Base + Reserved * Sector:
+  Function.call(Volume:Volume:Copy [Fat + FatSectors * Sector, Fat, FatSectors * Sector]):
+  feed(1):
+ )
+)

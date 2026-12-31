@@ -1,0 +1,6 @@
+#!/bin/sh
+# The OS release label is independent of the Z# project and compiler versions.
+set -eu
+project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+exec "${ZOS_ZSHARP:-${ZSHARP:-zsharp}}" run "$project/tools/Packages/Release.zsharp" -- iso-name "$project/VERSION"

@@ -1,0 +1,61 @@
+zsharp = type.script
+
+// Native filesystem code accesses the selected USB drive through the same
+// checked, sector-sized block interface as the other Explorer backends.
+noticed room Volume[] (
+ silent usize Native[u32 Op, usize A, usize B, usize C, usize D, usize E] import[zos_exfat]:
+ noticed status Mount[u32 Base, u32 Length] (feed(Function.call(Storage.Exfat:Volume:Native [0,usize(Base),usize(Length),0,0,0]) != 0):)
+ noticed u32 Count[] (feed(u32(Function.call(Storage.Exfat:Volume:Native [1,0,0,0,0,0]))):)
+ noticed status Truncated[] (feed(Function.call(Storage.Exfat:Volume:Native [2,0,0,0,0,0]) != 0):)
+ noticed status IsDirectory[u32 Index] (feed(Function.call(Storage.Exfat:Volume:Native [3,usize(Index),0,0,0,0]) != 0):)
+ noticed u64 FolderKey[u32 Index] (feed(u64(Function.call(Storage.Exfat:Volume:Native [19,usize(Index),0,0,0,0]))):)
+ noticed status ListFolder[u64 Key] (feed(Function.call(Storage.Exfat:Volume:Native [20,usize(Key),0,0,0,0]) != 0):)
+ noticed status ListPage[u64 Key,u32 OffsetEntries] (feed(Function.call(Storage.Exfat:Volume:Native [22,usize(Key),usize(OffsetEntries),0,0,0]) != 0):)
+ noticed u8 NameChar[u32 Index, u32 Column] (feed(u8(Function.call(Storage.Exfat:Volume:Native [4,usize(Index),usize(Column),0,0,0]))):)
+ noticed status ExactName[u32 Index] (feed(Function.call(Storage.Exfat:Volume:Native [15,usize(Index),0,0,0,0]) != 0):)
+ noticed status IsText[u32 Index] (feed(Function.call(Storage.Exfat:Volume:Native [5,usize(Index),0,0,0,0]) != 0):)
+ noticed u8 PackageKind[u32 Index] (feed(u8(Function.call(Storage.Exfat:Volume:Native [6,usize(Index),0,0,0,0]))):)
+ noticed status OpenText[u32 Index] (feed(Function.call(Storage.Exfat:Volume:Native [7,usize(Index),0,0,0,0]) != 0):)
+ noticed u32 PreviewSize[] (feed(u32(Function.call(Storage.Exfat:Volume:Native [8,0,0,0,0,0]))):)
+ noticed status PreviewClipped[] (feed(Function.call(Storage.Exfat:Volume:Native [9,0,0,0,0,0]) != 0):)
+ noticed brain DrawName[u32 Index, usize X, usize Y, u32 Color, usize Scale] (
+  u32 Column = 0:
+  loop (
+   if[Column >= 24] (loop.end:) else()
+   u8 Ch = Function.call(Storage.Exfat:Volume:NameChar [Index,Column]):
+   if[Ch == 0] (loop.end:) else()
+   Function.call(Storage.Text:Ascii:DrawGlyph [Ch,X + usize(Column) * 6 * Scale,Y,Color,Scale]):
+   Column = Column + 1:
+  )
+ )
+ noticed brain DrawPreview[usize X, usize Y, u32 Color, u32 Size, u32 Width, u32 Rows] (
+  Function.call(Storage.Text:Ascii:Preview [Function.call(Storage.Exfat:Volume:Native [10,0,0,0,0,0]),Function.call(Storage.Exfat:Volume:PreviewSize []),X,Y,Color,Size,Width,Rows]):
+ )
+ noticed u64 PackagePrefix[u32 Index, usize Destination, u32 Limit] (
+  feed(Function.call(Storage.Exfat:Volume:ReadPrefix [Index,Function.call(Memory:Dma:Virtual [Destination]),Limit])):
+ )
+ noticed u64 ReadPrefix[u32 Index, usize Destination, u32 Limit] (
+  feed(u64(Function.call(Storage.Exfat:Volume:Native [17,usize(Index),Destination,usize(Limit),0,0]))):
+ )
+ noticed u32 ReadPackage[u32 Index, usize Destination, u32 Capacity] (
+  feed(u32(Function.call(Storage.Exfat:Volume:Native [11,usize(Index),Function.call(Memory:Dma:Virtual [Destination]),usize(Capacity),0,0]))):
+ )
+ noticed status Writable[] (feed(Function.call(Storage.Exfat:Volume:Native [12,0,0,0,0,0]) != 0):)
+ noticed status Save[usize Name, u32 NameLength, usize Data, u32 Bytes, status Replace] (
+  usize Flag = 0:
+  if[Replace] (Flag = 1:) else()
+  feed(Function.call(Storage.Exfat:Volume:Native [13,Name,usize(NameLength),Data,usize(Bytes),Flag]) != 0):
+ )
+ noticed u64 LogicalBytes[u32 Index] (
+  feed(u64(Function.call(Storage.Exfat:Volume:Native [21,usize(Index),0,0,0,0]))):
+ )
+ noticed u32 FileSize[u32 Index] (
+  feed(u32(Function.call(Storage.Exfat:Volume:Native [18,usize(Index),0,0,0,0]))):
+ )
+ noticed u32 ReadInto[u32 Index, usize Destination, u32 Capacity] (
+  feed(u32(Function.call(Storage.Exfat:Volume:Native [16,usize(Index),Destination,usize(Capacity),0,0]))):
+ )
+ noticed u32 ReadTextInto[u32 Index, usize Destination, u32 Capacity] (
+  feed(u32(Function.call(Storage.Exfat:Volume:Native [14,usize(Index),Destination,usize(Capacity),0,0]))):
+ )
+)

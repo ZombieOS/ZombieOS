@@ -1,0 +1,49 @@
+{
+  "name": "asm",
+  "scopeName": "source.asm",
+  "fileTypes": [
+    "asm",
+    "s",
+    "nasm"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": ";.*$"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.asm",
+      "match": "(?i)\\b(?:section|global|extern|bits|db|dd|dq|dw|align|equ|mov|movzx|lea|push|pop|call|cmp|test|jmp|je|jne|ret|add|sub|xor|or|and|inc|dec|int|syscall|nop)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

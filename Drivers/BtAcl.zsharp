@@ -1,0 +1,135 @@
+zsharp = type.script
+
+// Dedicated HCI bulk endpoints. The interrupt endpoint remains available for
+// the controller's commands, inquiry results and completed-packet credits.
+noticed room Media[] (
+ u32 Slot = 0: u32 InId = 0: u32 OutId = 0: u32 Chunk = 0:
+ usize InRing = 0: usize OutRing = 0: usize Buffer = 0: usize Bytes = 0:
+ usize Rx = 0: u32 TxHead = 0: u32 TxCount = 0: status Linked = dead: status Fault = dead:
+ u32 Previous = 0:
+ silent u32 Service[u32 Op, usize Pointer, u32 Value] import[zos_a2dp]:
+ noticed u32 State[] (feed(Function.call(Drivers.BtAcl:Media:Service [7,0,0])):)
+ noticed u32 HidReady[] (if[not Linked or Fault] (feed(0):) else() feed(Function.call(Drivers.BtAcl:Media:Service [12,0,0])):)
+ noticed status HidKey[u32 Usage] (if[not Linked or Fault] (feed(dead):) else() feed(Function.call(Drivers.BtAcl:Media:Service [13,0,Usage]) != 0):)
+ noticed u32 HidPointer[] (if[not Linked or Fault] (feed(0):) else() feed(Function.call(Drivers.BtAcl:Media:Service [14,0,0])):)
+ noticed brain Tone[] (
+  if[Function.call(Drivers.BtAcl:Media:Service [8,0,0]) != 0] (Kernel.serial.write("ZOS_BT_HEADPHONE_TONE\n"):) else()
+ )
+ silent brain Kick[] (
+  if[Slot == 0 or not Linked or Fault] (feed:) else()
+  if[Rx == 0] (
+   Rx = Function.call(Drivers.Usb:Queue:Push [InRing,u64(Buffer),Chunk,0x424]):
+   Function.call(Drivers.Xhci:Host:Doorbell [Slot,InId]):
+  ) else()
+  status Queued = dead:
+  loop (
+   if[TxCount == 4] (loop.end:) else()
+   u32 Index = (TxHead + TxCount) % 4: usize Offset = usize(Index + 1) * 2048:
+   u32 Length = Function.call(Drivers.BtAcl:Media:Service [5,Bytes + Offset,1028]):
+   if[Length == 0] (loop.end:) else()
+   usize End = Function.call(Drivers.Usb:Queue:Push [OutRing,u64(Buffer + Offset),Length,0x420]):
+   Kernel.memory.write64(Bytes + 12288 + usize(Index) * 8,End):
+   TxCount = TxCount + 1: Queued = alive:
+  )
+  if[Queued] (Function.call(Drivers.Xhci:Host:Doorbell [Slot,OutId]):) else()
+ )
+ // The shell normally sleeps for a full graphics frame. Small controller
+ // buffers need service several times in that interval while music is playing.
+ noticed status Playing[] (feed(Function.call(Drivers.BtAcl:Media:Service [10,0,0]) != 0):)
+ noticed brain Pump[] (
+  Function.call(Drivers.Xhci:Host:Poll []):
+  Function.call(Drivers.BtAcl:Media:Service [11,0,Function.call(Drivers.Xhci:Host:Microframe [Slot])]):
+  Function.call(Drivers.BtAcl:Media:Kick []):
+ )
+ noticed brain Buffers[u32 MaxBytes, u32 Total] (
+  Function.call(Drivers.BtAcl:Media:Service [2,usize(MaxBytes),Total]):
+ )
+ noticed brain Credits[u32 Handle, u32 Number] (
+  Function.call(Drivers.BtAcl:Media:Service [3,usize(Handle),Number]):
+  Function.call(Drivers.BtAcl:Media:Kick []):
+ )
+ noticed brain Connect[u32 Handle,u32 Profile] (
+  if[Slot == 0 or Fault] (feed:) else()
+  Function.call(Drivers.BtAcl:Media:Service [1,usize(Profile),Handle]): Linked = alive:
+  Function.call(Drivers.BtAcl:Media:Kick []):
+ )
+ noticed brain Disconnect[] (
+  Linked = dead: Function.call(Drivers.BtAcl:Media:Service [1,0,0xffff]):
+ )
+ noticed brain Poll[] (
+  if[Slot == 0 or not Linked] (feed:) else()
+  if[Function.call(Drivers.BtAcl:Media:Service [15,0,0]) != 0] (
+   Function.call(Drivers.BlueLink:Peer:UnplugHid []): feed:
+  ) else()
+  Function.call(Drivers.BtAcl:Media:Service [6,0,Function.call(Drivers.Xhci:Host:Microframe [Slot])]):
+  Function.call(Drivers.BtAcl:Media:Kick []):
+  u32 Media = Function.call(Drivers.BtAcl:Media:State []): u32 Hid = Function.call(Drivers.BtAcl:Media:HidReady []):
+  u32 Current = Media + Hid * 4:
+  if[Current != Previous] (
+   Previous = Current: Function.call(Drivers.Bluetooth:Radio:Notify []):
+   if[Hid != 0] (Kernel.serial.write("ZOS_BT_HID_READY kind="): Kernel.serial.number(Hid): Kernel.serial.write("\n"):) else (
+    Kernel.serial.write("ZOS_BT_MEDIA_STATE "): Kernel.serial.number(Media): Kernel.serial.write("\n"):
+   )
+  ) else()
+ )
+ noticed status Completion[u32 Id,u32 Endpoint,usize Trb,u32 Code,u32 Residual] (
+  if[Id != Slot or Slot == 0] (feed(dead):) else()
+  if[Endpoint == InId and Trb == Rx and Rx != 0] (
+   Rx = 0:
+   if[(Code == 1 or Code == 13) and Residual <= Chunk] (
+    if[Linked] (Function.call(Drivers.BtAcl:Media:Service [4,Bytes,Chunk - Residual]):) else()
+   ) else (Fault = alive:)
+  ) else if[Endpoint == OutId and TxCount != 0] (
+   if[Trb != Kernel.memory.read64(Bytes + 12288 + usize(TxHead) * 8)] (feed(dead):) else()
+   TxHead = (TxHead + 1) % 4: TxCount = TxCount - 1: if[Code != 1 or Residual != 0] (Fault = alive:) else()
+  ) else (feed(dead):)
+  if[Fault] (Function.call(Drivers.BtAcl:Media:Service [9,0,0]):) else (Function.call(Drivers.BtAcl:Media:Kick []):)
+  feed(alive):
+ )
+ noticed brain Attach[u32 Id, u32 Speed,u32 Iface,usize Config,u32 Size] (
+  if[Slot != 0 or Config == 0 or Size < 9 or Size > 4096] (feed:) else()
+  u32 Pos = 9: status Match = dead: u32 In = 0: u32 Out = 0: u32 InSize = 0: u32 OutSize = 0:
+  loop (
+   if[Pos >= Size] (loop.end:) else()
+   if[Size - Pos < 2] (feed:) else()
+   usize P = Config + usize(Pos): u32 Len = u32(Kernel.memory.read8(P)):
+   if[Len < 2 or Len > Size - Pos] (feed:) else()
+   u32 Type = u32(Kernel.memory.read8(P + 1)):
+   if[Type == 4] (
+    if[Len < 9] (feed:) else()
+    // The HCI transport has already selected this interface, including known
+    // stock controllers that report a vendor-specific class.
+    Match = u32(Kernel.memory.read8(P + 2)) == Iface and Kernel.memory.read8(P + 3) == 0:
+   ) else if[Match and Type == 5] (
+    if[Len < 7] (feed:) else()
+    if[Kernel.memory.read8(P + 3) == 2] (
+     u32 A = u32(Kernel.memory.read8(P + 2)): u32 M = u32(Kernel.memory.read16(P + 4)):
+     if[Speed == 3 and M != 512] (feed:) else()
+     if[Speed == 1 and M != 8 and M != 16 and M != 32 and M != 64] (feed:) else()
+     if[A >= 129 and A <= 143] (
+      if[In != 0] (feed:) else() In = (A - 128) * 2 + 1: InSize = M:
+     ) else if[A > 0 and A <= 15] (
+      if[Out != 0] (feed:) else() Out = A * 2: OutSize = M:
+     ) else (feed:)
+    ) else()
+   ) else()
+   Pos = Pos + Len:
+  )
+  if[In == 0 or Out == 0] (feed:) else()
+  InRing = Function.call(Drivers.Usb:Devices:AclRing [alive]):
+  OutRing = Function.call(Drivers.Usb:Devices:AclRing [dead]):
+  Buffer = Function.call(Drivers.Usb:Devices:AclBuffer []):
+  if[InRing == 0 or OutRing == 0 or Buffer == 0] (feed:) else()
+  if[not Function.call(Drivers.Usb:Devices:ConfigureBulkPair [In,InSize,InRing,Out,OutSize,OutRing])] (feed:) else()
+  InId = In: OutId = Out: Chunk = InSize: Bytes = Function.call(Memory:Dma:Virtual [Buffer]):
+  Slot = Id: Fault = dead: Linked = dead: Previous = 0:
+  Function.call(Drivers.BtAcl:Media:Service [0,0,0]):
+  Kernel.serial.write("ZOS_BT_ACL_TRANSPORT_READY\n"):
+ )
+ noticed brain Detach[u32 Id] (
+  if[Slot == Id] (
+   Function.call(Drivers.BtAcl:Media:Service [0,0,0]):
+   Slot = 0: Rx = 0: TxCount = 0: TxHead = 0: Linked = dead: Previous = 0:
+  ) else()
+ )
+)

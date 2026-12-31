@@ -1,0 +1,14 @@
+zsharp = type.settings
+
+Project: "Color Lab":
+PID: "zos_colorlab":
+Version: [1.0.0.0]:
+Authors: ["ZombieOS"]:
+Description: "Compare three green backgrounds and read their hex values.":
+ZSharp: [1.4.0.0]:
+Dependencies (
+ zsharpwindow:1.0.0.0
+):
+Window (
+ Startup: "Main.zsharp":
+):

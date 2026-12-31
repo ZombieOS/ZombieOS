@@ -1,0 +1,197 @@
+zsharp = type.script
+
+// A package is identified by its 32-byte catalog key, independent of catalog
+// order. Sector pairs 0/1 belong to Accounts. The next sixteen sectors hold
+// two 4 KiB checksummed snapshots of the pending or completed removals.
+noticed room Store[] (
+ usize Raw = 0:
+ usize Active = 0:
+ usize Scratch = 0:
+ usize Check = 0:
+ u32 Drive = 0:
+ u64 First = 0:
+ u32 Slot = 1:
+ u32 Count = 0:
+ u64 Generation = 0:
+ status Live = dead:
+ status Writable = dead:
+ status Pending = dead:
+
+ noticed status IsLive[] (feed(Live):)
+ noticed status CleanupPending[] (feed(Pending):)
+
+ silent status Memory[] (
+  if[Raw == 0] (
+   Raw = Function.call(Memory:Dma:Allocate [12288,4096]):
+   if[Raw == 0] (feed(dead):) else()
+   Active = Function.call(Memory:Dma:Virtual [Raw]):
+   Scratch = Active + 4096: Check = Active + 8192:
+  ) else()
+  feed(Active != 0):
+ )
+ silent brain Copy[usize Dest, usize Source, usize Length] (
+  usize I = 0:
+  loop (
+   if[I >= Length] (loop.end:) else()
+   Kernel.memory.write64(Dest + I, Kernel.memory.read64(Source + I)):
+   I = I + 8:
+  )
+ )
+ silent status Equal[usize A, usize B, usize Length] (
+  usize I = 0:
+  loop (
+   if[I >= Length] (feed(alive):) else()
+   if[Kernel.memory.read64(A + I) != Kernel.memory.read64(B + I)] (feed(dead):) else()
+   I = I + 8:
+  )
+  feed(dead):
+ )
+ silent status Empty[usize Record] (
+  usize I = 0:
+  loop (
+   if[I >= 4096] (feed(alive):) else()
+   if[Kernel.memory.read64(Record + I) != 0] (feed(dead):) else()
+   I = I + 8:
+  )
+  feed(dead):
+ )
+ silent status Valid[usize Record] (
+  if[Kernel.memory.read64(Record) != 0x3130505041534f5a or Kernel.memory.read32(Record + 8) != 1 or
+     Kernel.memory.read32(Record + 12) > 127 or Kernel.memory.read64(Record + 16) == 0] (feed(dead):) else()
+  feed(Kernel.memory.read32(Record + 4092) == Function.call(Install:Engine:RecordChecksum [Record,4092])):
+ )
+ noticed brain BeginLive[] (
+  Live = alive:
+  Writable = alive:
+ )
+ noticed status IsRemoved[usize Key] (
+  if[Key == 0 or Active == 0] (feed(dead):) else()
+  u32 I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   if[Function.call(Preloads:Store:Equal [Key,Active + 24 + usize(I) * 32,32])] (feed(alive):) else()
+   I = I + 1:
+  )
+  feed(dead):
+ )
+ silent status WriteSlot[u32 Index] (
+  u64 Lba = First + u64(Index) * 8:
+  if[not Function.call(Drivers.Internal:Disk:WriteMany [Drive,Lba,Raw+4096,8])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Flush [Drive])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:ReadMany [Drive,Lba,Raw+8192,8])] (feed(dead):) else()
+  feed(Function.call(Preloads:Store:Equal [Scratch,Check,4096])):
+ )
+ silent brain Reclaim[u32 Index] (
+  if[not Function.call(InstalledApps:Disk:Delete [Index,Function.call(Apps.Catalog:Files:Size [Index])])] (
+   Pending = alive:
+   Kernel.serial.write("ZOS_PRELOAD_CLEANUP_PENDING\n"):
+  ) else()
+ )
+
+ // Boot and the live installer both load the selected disk's own snapshots.
+ // All-zero slots represent a fresh or older installation.
+ noticed brain Load[u32 Disk, u64 SettingsLba] (
+  if[Count != 0] (
+   usize Offset = 0:
+   loop (
+    if[Offset == 4096] (loop.end:) else()
+    Kernel.memory.write64(Active + Offset,0): Offset = Offset + 8:
+   )
+  ) else()
+  Live = dead: Writable = dead: Pending = dead: Count = 0: Generation = 0: Slot = 1:
+  status Mounted = Function.call(InstalledApps:Disk:Init [Disk]):
+  if[not Function.call(Preloads:Store:Memory [])] (feed:) else()
+  Drive = Disk: First = SettingsLba + 2:
+  u32 Reads = 0:
+  u32 Blank = 0:
+  u32 Matching = 0:
+  status Conflict = dead:
+  u32 I = 0:
+  loop (
+   if[I >= 2] (loop.end:) else()
+   if[Function.call(Drivers.Internal:Disk:ReadMany [Disk,First+u64(I)*8,Raw+4096,8])] (
+    Reads = Reads + 1:
+    if[Function.call(Preloads:Store:Valid [Scratch])] (
+     u64 Gen = Kernel.memory.read64(Scratch + 16):
+     if[Gen > Generation] (
+      Function.call(Preloads:Store:Copy [Active,Scratch,4096]):
+      Generation = Gen: Count = Kernel.memory.read32(Active + 12): Slot = I:
+      Matching = 1:
+     ) else if[Gen == Generation] (
+      if[Function.call(Preloads:Store:Equal [Active,Scratch,4096])] (Matching = 2:) else (Conflict = alive:)
+     ) else()
+    ) else if[Function.call(Preloads:Store:Empty [Scratch])] (Blank = Blank + 1:) else()
+   ) else()
+   I = I + 1:
+  )
+  Writable = Mounted and Reads == 2 and not Conflict and (Generation != 0 or Blank > 0) and Function.call(Drivers.Internal:Disk:Writable [Drive]):
+  if[not Writable] (Kernel.serial.write("ZOS_PRELOAD_STORE_READONLY\n"): feed:) else()
+  if[Count == 0] (feed:) else()
+  if[Matching != 2] (
+   // Keep a second verified copy before reclaiming any package clusters.
+   Function.call(Preloads:Store:Copy [Scratch,Active,4096]):
+   if[not Function.call(Preloads:Store:WriteSlot [1-Slot])] (Pending = alive: feed:) else()
+  ) else()
+  I = 0:
+  u32 Total = Function.call(Apps.Catalog:Files:Count []):
+  loop (
+   if[I >= Total] (loop.end:) else()
+   if[Function.call(Preloads:Store:IsRemoved [Function.call(Apps.Catalog:Files:Key [I])])] (
+    Function.call(Preloads:Store:Reclaim [I]):
+   ) else()
+   I = I + 1:
+  )
+ )
+
+ // When an upgraded catalog has retired some packages, its old keys can be
+ // dropped if all 127 slots were previously used. Preserve every current key.
+ silent u32 Compact[] (
+  u32 N = 0: u32 I = 0:
+  u32 Total = Function.call(Apps.Catalog:Files:Count []):
+  loop (
+   if[I >= Total] (loop.end:) else()
+   usize Key = Function.call(Apps.Catalog:Files:Key [I]):
+   if[Function.call(Preloads:Store:IsRemoved [Key])] (
+    Function.call(Preloads:Store:Copy [Scratch+24+usize(N)*32,Key,32]):
+    N = N + 1:
+   ) else()
+   I = I + 1:
+  )
+  feed(N):
+ )
+
+ noticed status Remove[u32 Index] (
+  Pending = dead:
+  usize Key = Function.call(Apps.Catalog:Files:Key [Index]):
+  if[Key == 0 or not Writable] (feed(dead):) else()
+  if[Live and not Function.call(Preloads:Store:Memory [])] (feed(dead):) else()
+  if[Function.call(Preloads:Store:IsRemoved [Key])] (feed(alive):) else()
+  Function.call(Preloads:Store:Copy [Scratch,Active,4096]):
+  u32 N = Count:
+  if[N >= 127] (N = Function.call(Preloads:Store:Compact []):) else()
+  if[N >= 127 or Generation == 0xffffffffffffffff] (feed(dead):) else()
+  Function.call(Preloads:Store:Copy [Scratch+24+usize(N)*32,Key,32]):
+  N = N + 1:
+  Kernel.memory.write64(Scratch,0x3130505041534f5a):
+  Kernel.memory.write32(Scratch+8,1):
+  Kernel.memory.write32(Scratch+12,N):
+  Kernel.memory.write64(Scratch+16,Generation+1):
+  if[not Live] (
+   Kernel.memory.write32(Scratch+4092,Function.call(Install:Engine:RecordChecksum [Scratch,4092])):
+   if[not Function.call(Preloads:Store:WriteSlot [1-Slot])] (feed(dead):) else()
+   Slot = 1 - Slot:
+  ) else()
+  Function.call(Preloads:Store:Copy [Active,Scratch,4096]):
+  Count = N: Generation = Generation + 1:
+  if[not Live] (
+   if[Function.call(Preloads:Store:WriteSlot [1-Slot])] (
+    Function.call(Preloads:Store:Reclaim [Index]):
+   ) else (
+    Pending = alive:
+    Kernel.serial.write("ZOS_PRELOAD_CLEANUP_PENDING\n"):
+   )
+  ) else()
+  Kernel.serial.write("ZOS_PRELOAD_REMOVED index="): Kernel.serial.number(u64(Index)): Kernel.serial.write("\n"):
+  feed(alive):
+ )
+)

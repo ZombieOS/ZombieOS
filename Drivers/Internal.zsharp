@@ -1,0 +1,298 @@
+zsharp = type.script
+
+// PCI transitional virtio-blk. Device requests use the legacy split queue
+// (one outstanding request per disk), fixed 512-byte sector units and polling.
+// Each queue owns its DMA bounce buffer for its entire lifetime, including
+// failed requests that the device may still have in flight.
+noticed room Disk[] (
+ usize Records = 0:
+ u32 Candidates = 0:
+ u32 Online = 0:
+ status Scanned = dead:
+
+ noticed brain Observe[u32 Config, u32 Id] (
+  if[Scanned or Id != 0x10011af4 or Candidates >= 16] (feed:) else()
+  if[Records == 0] (
+   usize Storage = Function.call(Memory:Dma:Allocate [16 * 128, 16]):
+   if[Storage == 0] (feed:) else()
+   Records = Function.call(Memory:Dma:Virtual [Storage]):
+  ) else()
+  u32 I = 0:
+  loop (
+   if[I == Candidates] (loop.end:) else()
+   if[Kernel.memory.read32(Records + usize(I) * 128) == Config] (feed:) else()
+   I = I + 1:
+  )
+  Kernel.memory.write32(Records + usize(Candidates) * 128, Config):
+  Candidates = Candidates + 1:
+ )
+
+ // Global indices list virtual block devices first, followed by the namespaces
+ // admitted by the NVMe driver. An unsupported controller is never a target.
+ noticed u32 Count[] (feed(Online + Function.call(Drivers.Nvme:Disk:Count [])):)
+ noticed u32 Kind[u32 Index] (
+  if[Index < Online] (feed(1):) else()
+  if[Index - Online < Function.call(Drivers.Nvme:Disk:Count [])] (feed(2):) else()
+  feed(0):
+ )
+ noticed u32 NamespaceId[u32 Index] (
+  if[Index < Online] (feed(0):) else()
+  feed(Function.call(Drivers.Nvme:Disk:NamespaceId [Index - Online])):
+ )
+ noticed u8 ModelByte[u32 Index, u32 Byte] (
+  // Virtio-blk provides a serial number only. The UI labels this transport.
+  if[Index < Online] (feed(0):) else()
+  feed(Function.call(Drivers.Nvme:Disk:ModelByte [Index - Online, Byte])):
+ )
+ noticed u8 SerialByte[u32 Index, u32 Byte] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:SerialByte [Index - Online, Byte])):) else()
+  if[Byte >= 20] (feed(0):) else()
+  feed(Kernel.memory.read8(Records + usize(Index) * 128 + 80 + usize(Byte))):
+ )
+ noticed u32 Address[u32 Index] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:Address [Index - Online])):) else()
+  feed(Kernel.memory.read32(Records + usize(Index) * 128)):
+ )
+ noticed u64 Capacity[u32 Index] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:Capacity [Index - Online])):) else()
+  feed(Kernel.memory.read64(Records + usize(Index) * 128 + 8)):
+ )
+ noticed status Writable[u32 Index] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:Writable [Index - Online])):) else()
+  usize R = Records + usize(Index) * 128:
+  feed(Kernel.memory.read32(R + 76) == 1 and Kernel.bits.and(Kernel.memory.read32(R + 72), 32) == 0):
+ )
+
+ silent status Initialize[u32 Config, usize R] (
+  u32 Header = Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, 12]):
+  if[Kernel.bits.and(Kernel.bits.shiftRight(Header, 16), 127) != 0] (feed(dead):) else()
+  u32 Bar = Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, 16]):
+  if[Kernel.bits.and(Bar, 3) != 1 or Bar < 0x101 or Bar >= 0xffc1] (feed(dead):) else()
+  u16 Io = u16(Kernel.bits.and(Bar, 0xfffffffc)):
+  u32 Flags = Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, 4]):
+  // Use 16-bit writes so the PCI status register's W1C bits are untouched.
+  Kernel.io.write32(0xcf8, Config + 4):
+  Kernel.io.write16(0xcfc, Kernel.bits.or(u16(Flags), 0x405)):
+  // MSI-X changes the legacy device-specific configuration window by 4 bytes.
+  // The queue is polled, so explicitly disable it if firmware enabled it.
+  if[Kernel.bits.and(Flags, 0x100000) != 0] (
+   u32 Cap = Kernel.bits.and(Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, 0x34]), 0xfc):
+   u32 Left = 48:
+   loop (
+    if[Cap == 0] (loop.end:) else()
+    if[Cap < 0x40 or Left == 0] (feed(dead):) else()
+    u32 Data = Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, u8(Cap)]):
+    if[u8(Data) == 0x11] (
+     if[Kernel.bits.and(Data, 0x80000000) != 0] (
+      Kernel.io.write32(0xcf8, Config + Cap):
+      Kernel.io.write16(0xcfe, u16(Kernel.bits.and(Kernel.bits.shiftRight(Data, 16), 0x7fff))):
+      if[Kernel.bits.and(Function.call(Drivers.Pci:Bus:ReadConfig32 [Config, u8(Cap)]), 0x80000000) != 0] (feed(dead):) else()
+     ) else()
+     loop.end:
+    ) else()
+    Cap = Kernel.bits.and(Kernel.bits.shiftRight(Data, 8), 0xfc):
+    Left = Left - 1:
+   )
+  ) else()
+
+  Kernel.io.write8(Io + 18, 0):
+  u32 Wait = 0:
+  loop (
+   if[Kernel.io.read8(Io + 18) == 0] (loop.end:) else()
+   if[Wait >= 100] (feed(dead):) else()
+   Kernel.time.sleepMs(1):
+   Wait = Wait + 1:
+  )
+  Kernel.io.write8(Io + 18, 1):
+  Kernel.io.write8(Io + 18, 3):
+  // RO, logical block size and FLUSH. The installer format uses individual
+  // 512-byte sectors, so a native 4K-only disk cannot be a target.
+  u32 Features = Kernel.bits.and(Kernel.io.read32(Io), 0x260):
+  if[Kernel.bits.and(Features, 64) != 0 and Kernel.io.read32(Io + 40) != 512] (
+   Kernel.io.write8(Io + 18, 0):
+   feed(dead):
+  ) else()
+  Kernel.io.write32(Io + 4, Features):
+  Kernel.io.write16(Io + 14, 0):
+  u32 N = Kernel.io.read16(Io + 12):
+  if[N < 4 or N > 32768 or Kernel.bits.and(N, N - 1) != 0] (feed(dead):) else()
+  if[Kernel.io.read32(Io + 8) != 0] (feed(dead):) else()
+  // A full memory page boundary separates the used ring from the descriptors
+  // and available ring. Include the event word mandated by the legacy layout.
+  usize AvailOffset = usize(N) * 16:
+  usize UsedOffset = Kernel.bits.and(AvailOffset + 6 + usize(N) * 2 + 4095, Kernel.bits.not(usize(4095))):
+  usize Queue = Function.call(Memory:Dma:Allocate [UsedOffset + 6 + usize(N) * 8, 4096]):
+  usize Request = Function.call(Memory:Dma:Allocate [32, 16]):
+  usize Bounce = Function.call(Memory:Dma:Allocate [65536, 4096]):
+  if[Queue == 0 or Request == 0 or Bounce == 0] (feed(dead):) else()
+  usize V = Function.call(Memory:Dma:Virtual [Queue]):
+  Kernel.memory.write16(V + AvailOffset, 1):
+  Kernel.io.write32(Io + 8, u32(Queue / 4096)):
+  u64 CapSectors = 0:
+  Wait = 0:
+  loop (
+   u32 High = Kernel.io.read32(Io + 24):
+   u32 Low = Kernel.io.read32(Io + 20):
+   if[Kernel.io.read32(Io + 24) == High] (
+    CapSectors = Kernel.bits.or(Kernel.bits.shiftLeft(u64(High), 32), u64(Low)):
+    loop.end:
+   ) else()
+   Wait = Wait + 1:
+   if[Wait >= 16] (feed(dead):) else()
+  )
+  if[CapSectors == 0] (feed(dead):) else()
+  Kernel.io.write8(Io + 18, 7):
+  if[Kernel.io.read8(Io + 18) != 7] (feed(dead):) else()
+  Kernel.memory.write32(R, Config):
+  Kernel.memory.write16(R + 4, Io):
+  Kernel.memory.write16(R + 6, u16(N)):
+  Kernel.memory.write64(R + 8, CapSectors):
+  Kernel.memory.write64(R + 16, V):
+  Kernel.memory.write64(R + 24, V + AvailOffset):
+  Kernel.memory.write64(R + 32, V + UsedOffset):
+  Kernel.memory.write64(R + 40, Request):
+  Kernel.memory.write64(R + 48, Function.call(Memory:Dma:Virtual [Request])):
+  Kernel.memory.write64(R + 56, Bounce):
+  Kernel.memory.write64(R + 64, Function.call(Memory:Dma:Virtual [Bounce])):
+  Kernel.memory.write32(R + 72, Features):
+  Kernel.memory.write32(R + 76, 1):
+  Kernel.memory.write32(R + 100, u32(Queue / 4096)):
+  feed(alive):
+ )
+
+ noticed brain Scan[] (
+  if[Scanned] (feed:) else()
+  Scanned = alive:
+  u32 I = 0:
+  loop (
+   if[I >= Candidates] (loop.end:) else()
+   u32 Config = Kernel.memory.read32(Records + usize(I) * 128):
+   if[Function.call(Drivers.Internal:Disk:Initialize [Config, Records + usize(Online) * 128])] (
+    Kernel.serial.write("ZOS_INTERNAL_DISK index="): Kernel.serial.number(Online):
+    Kernel.serial.write(" pci="): Kernel.serial.number(Config):
+    Kernel.serial.write(" sectors="): Kernel.serial.number(Kernel.memory.read64(Records + usize(Online) * 128 + 8)):
+    Kernel.serial.write("\n"):
+    Online = Online + 1:
+    status IdAvailable = Function.call(Drivers.Internal:Disk:Transfer [Online - 1, 8, 0, 0, 0]):
+   ) else()
+   I = I + 1:
+  )
+  Function.call(Drivers.Nvme:Disk:Scan []):
+ )
+
+ silent brain Desc[usize V, u64 Address, u32 Bytes, u16 Flags, u16 Next] (
+  Kernel.memory.write64(V, Address):
+  Kernel.memory.write32(V + 8, Bytes):
+  Kernel.memory.write16(V + 12, Flags):
+  Kernel.memory.write16(V + 14, Next):
+ )
+ silent brain Copy[usize Dest, usize Source, usize Bytes] (
+  usize I = 0:
+  loop (
+   if[I >= Bytes] (loop.end:) else()
+   Kernel.memory.write64(Dest + I, Kernel.memory.read64(Source + I)):
+   I = I + 8:
+  )
+ )
+ silent status Stop[usize R] (
+  Kernel.memory.write32(R + 76, 0):
+  Kernel.io.write8(Kernel.memory.read16(R + 4) + 18, 0):
+  Kernel.serial.write("ZOS_INTERNAL_IO_OFFLINE\n"):
+  feed(dead):
+ )
+ silent status Transfer[u32 Index, u32 Op, u64 Lba, usize Data, u32 Sectors] (
+  if[Index >= Online] (feed(dead):) else()
+  usize R = Records + usize(Index) * 128:
+  if[Kernel.memory.read32(R + 76) == 0] (feed(dead):) else()
+  if[(Op == 1 or Op == 4) and not Function.call(Drivers.Internal:Disk:Writable [Index])] (feed(dead):) else()
+  u16 Io = Kernel.memory.read16(R + 4):
+  // Removing/resetting a device invalidates its queue. Do not send a stale
+  // command to any replacement function that happens to reuse the I/O BAR.
+  if[Kernel.io.read8(Io + 18) != 7 or Kernel.io.read32(Io + 8) != Kernel.memory.read32(R + 100)] (
+   Kernel.memory.write32(R + 76, 0): feed(dead):
+  ) else()
+  u64 CurrentCapacity = Kernel.bits.or(Kernel.bits.shiftLeft(u64(Kernel.io.read32(Io + 24)), 32), u64(Kernel.io.read32(Io + 20))):
+  if[CurrentCapacity != Kernel.memory.read64(R + 8)] (Kernel.memory.write32(R + 76, 0): feed(dead):) else()
+  usize Buffer = 0:
+  u32 Bytes = 0:
+  if[Op == 4] (
+   // Without negotiated FLUSH the legacy device is in writethrough mode.
+   if[Kernel.bits.and(Kernel.memory.read32(R + 72), 512) == 0] (feed(alive):) else()
+  ) else if[Op == 8] (Bytes = 20:) else (
+   u64 Total = Kernel.memory.read64(R + 8):
+   if[Sectors == 0 or Sectors > 128 or Lba >= Total or u64(Sectors) > Total - Lba] (feed(dead):) else()
+   Bytes = Sectors * 512:
+   if[Data > 0xffffffff or Data % 8 != 0] (feed(dead):) else()
+   Buffer = Function.call(Memory:Dma:Virtual [Data]):
+   if[Buffer == 0 or Function.call(Memory:Dma:Virtual [Data + Bytes - 1]) == 0] (feed(dead):) else()
+  )
+  usize Descriptors = Kernel.memory.read64(R + 16):
+  usize Avail = Kernel.memory.read64(R + 24):
+  usize Used = Kernel.memory.read64(R + 32):
+  usize HeaderPhys = Kernel.memory.read64(R + 40):
+  usize Header = Kernel.memory.read64(R + 48):
+  usize Bounce = Kernel.memory.read64(R + 64):
+  Kernel.memory.write32(Header, Op):
+  Kernel.memory.write32(Header + 4, 0):
+  Kernel.memory.write64(Header + 8, Lba):
+  Kernel.memory.write8(Header + 16, 0xff):
+  Function.call(Drivers.Internal:Disk:Desc [Descriptors, HeaderPhys, 16, 1, 2]):
+  if[Bytes > 0] (
+   u16 Access = 1:
+   if[Op == 0 or Op == 8] (Access = 3:) else (Function.call(Drivers.Internal:Disk:Copy [Bounce, Buffer, Bytes]):)
+   Kernel.memory.write16(Descriptors + 14, 1):
+   Function.call(Drivers.Internal:Disk:Desc [Descriptors + 16, Kernel.memory.read64(R + 56), Bytes, Access, 2]):
+  ) else()
+  Function.call(Drivers.Internal:Disk:Desc [Descriptors + 32, HeaderPhys + 16, 1, 2, 0]):
+  u16 Old = Kernel.memory.read16(Avail + 2):
+  u16 N = Kernel.memory.read16(R + 6):
+  Kernel.memory.write16(Avail + 4 + usize(Old % N) * 2, 0):
+  Kernel.memory.write16(Avail + 2, Old + 1):
+  Kernel.io.write16(Io + 16, 0):
+  u32 Poll = 0:
+  loop (
+   u16 Done = Kernel.memory.read16(Used + 2):
+   if[Done == u16(Old + 1)] (loop.end:) else()
+   if[Done != Old or Poll == 2000] (feed(Function.call(Drivers.Internal:Disk:Stop [R])):) else()
+   if[Poll >= 200] (Kernel.time.sleepMs(1):) else (Kernel.cpu.pause():)
+   Poll = Poll + 1:
+  )
+  usize Completion = Used + 4 + usize(Old % N) * 8:
+  u32 Actual = Kernel.memory.read32(Completion + 4):
+  if[Kernel.memory.read32(Completion) != 0] (feed(Function.call(Drivers.Internal:Disk:Stop [R])):) else()
+  if[Kernel.memory.read8(Header + 16) != 0] (feed(dead):) else()
+  u32 Expected = 1:
+  if[Op == 0 or Op == 8] (Expected = Bytes + 1:) else()
+  if[Actual != Expected] (feed(Function.call(Drivers.Internal:Disk:Stop [R])):) else()
+  if[Op == 0] (Function.call(Drivers.Internal:Disk:Copy [Buffer, Bounce, Bytes]):) else if[Op == 8] (
+   usize I = 0:
+   loop (
+    if[I == 20] (loop.end:) else()
+    u8 Ch = Kernel.memory.read8(Bounce + I):
+    if[Ch == 0] (loop.end:) else()
+    if[Ch < 32 or Ch > 126] (Ch = 63:) else()
+    Kernel.memory.write8(R + 80 + I, Ch):
+    I = I + 1:
+   )
+  ) else()
+  feed(alive):
+ )
+ noticed status ReadMany[u32 Index, u64 Lba, usize DataPhys, u32 Sectors] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:ReadMany [Index - Online, Lba, DataPhys, Sectors])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Transfer [Index, 0, Lba, DataPhys, Sectors])):
+ )
+ noticed status WriteMany[u32 Index, u64 Lba, usize DataPhys, u32 Sectors] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:WriteMany [Index - Online, Lba, DataPhys, Sectors])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Transfer [Index, 1, Lba, DataPhys, Sectors])):
+ )
+ noticed status Read[u32 Index, u64 Lba, usize DataPhys] (
+  feed(Function.call(Drivers.Internal:Disk:ReadMany [Index, Lba, DataPhys, 1])):
+ )
+ noticed status Write[u32 Index, u64 Lba, usize DataPhys] (
+  feed(Function.call(Drivers.Internal:Disk:WriteMany [Index, Lba, DataPhys, 1])):
+ )
+ noticed status Flush[u32 Index] (
+  if[Index >= Online] (feed(Function.call(Drivers.Nvme:Disk:Flush [Index - Online])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Transfer [Index, 4, 0, 0, 0])):
+ )
+)

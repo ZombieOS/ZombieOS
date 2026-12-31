@@ -1,0 +1,76 @@
+zsharp = type.script
+
+noticed room Iso[] (
+ import ZSharp.CLI():
+ silent text() StripArgs = ["--strip-all",""]:
+ silent text() AssetsArgs = ["run","","--","","",""]:
+ silent text() Emit = ["kernel-emit","","-","","","",""]:
+ silent text() Compile = ["--zos-iso-compiler","cc","-std=gnu11","-O2","-I","","-include","zsharp_kernel_memory.h","-c","","-o",""]:
+ silent text() HashArgs = ["--zos-iso-compiler","cc","-O2","-c","","-o",""]:
+ silent text() CxxArgs = ["--zos-iso-compiler","cxx","-std=c++17","-O2","","","","-o",""]:
+ silent text() ZigArgs = ["build-exe","","-target","x86_64-uefi","-O","ReleaseSmall","--cache-dir","","--global-cache-dir","",""]:
+ silent text() InstallArgs = ["","","",""]:
+ silent text() PreloadArgs = ["--stage-live-package","",""]:
+
+ silent brain Build[] (
+  text() Args = CLI.args():
+  if[Args.Length != 9] (CLI.error("Expected tools, ISO tree, temporary directory, Zig, strip, cache, live package, Z# and kernel headers."): CLI.exit(2):) else()
+  text Tools = Args[0]:
+  text Stage = Args[1]:
+  text Temp = Args[2]:
+  text Native = Path.parent(Tools) + "/native":
+  text HashObject = Temp + "/sha256.o":
+  text Installer = Temp + "/install-image":
+  text Display = Temp + "/display.efi":
+  text Kernel = Temp + "/kernel-with-assets.elf":
+
+  StripArgs.set[1] = Stage + "/boot/kernel.elf":
+  CLI.check(Args[4], StripArgs):
+  AssetsArgs.set[1] = Tools + "/Packages/Assets.zsharp":
+  AssetsArgs.set[3] = Stage:
+  AssetsArgs.set[4] = Native:
+  AssetsArgs.set[5] = Kernel:
+  CLI.check(Args[7], AssetsArgs):
+  // The freestanding dialect handles packed FAT and GPT records. Link its
+  // generated exports into the host installer, never into the guest.
+  Emit.set[1] = Temp + "/layout.c":
+  Emit.set[3] = "Image=" + Tools + "/Packages/Image.zsharp":
+  Emit.set[4] = "Volume=" + Tools + "/Packages/Volume.zsharp":
+  Emit.set[5] = "Partitions=" + Tools + "/Packages/Partitions.zsharp":
+  Emit.set[6] = "DisplayImage=" + Tools + "/Packages/DisplayImage.zsharp":
+  CLI.check(Args[7], Emit):
+  Compile.set[5] = Args[8]:
+  Compile.set[9] = Emit[1]:
+  Compile.set[11] = Temp + "/layout.o":
+  CLI.check(Tools + "/iso-layout", Compile):
+  HashArgs.set[4] = Native + "/sha256.c":
+  HashArgs.set[6] = HashObject:
+  CLI.check(Tools + "/iso-layout", HashArgs):
+  CxxArgs.set[4] = Tools + "/install_image.cpp":
+  CxxArgs.set[5] = HashObject:
+  CxxArgs.set[6] = Compile[11]:
+  CxxArgs.set[8] = Installer:
+  CLI.check(Tools + "/iso-layout", CxxArgs):
+  ZigArgs.set[1] = Native + "/uefi/display.zig":
+  ZigArgs.set[7] = Temp + "/zig-cache":
+  ZigArgs.set[9] = Args[5]:
+  ZigArgs.set[10] = "-femit-bin=" + Display:
+  CLI.check(Args[3], ZigArgs):
+  InstallArgs.set[0] = Stage:
+  InstallArgs.set[1] = Native:
+  InstallArgs.set[2] = Display:
+  InstallArgs.set[3] = Kernel:
+  CLI.check(Installer, InstallArgs):
+  if[Args[6] != ""] (
+   PreloadArgs.set[1] = Stage:
+   PreloadArgs.set[2] = Args[6]:
+   CLI.check(Tools + "/build-optional-bundle", PreloadArgs):
+   text Config = Stage + "/boot/limine/limine.conf":
+   FS.replaceText(Config, FS.readText(Config) + "    module_path: boot():/boot/preload.bin\n"):
+  ) else()
+ )
+
+ noticed brain Start[] (
+  try (Function.call(Iso:Iso:Build []):) catch[Reason] (CLI.error(Reason): CLI.exit(1):)
+ )
+)

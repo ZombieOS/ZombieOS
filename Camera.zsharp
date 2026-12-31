@@ -1,0 +1,45 @@
+zsharp = type.script
+
+noticed room Preview[] (
+ status Opened: u32 LastRevision:
+ noticed brain Open[] (
+  if[Opened] (feed:) else()
+  Opened = alive: LastRevision = Function.call(Drivers.Usb:Devices:Revision []):
+  Function.call(Drivers.Video:Stream:Open []):
+ )
+ noticed brain Close[] (
+  if[Opened] (Function.call(Drivers.Video:Stream:Close []): Opened = dead:) else()
+ )
+ noticed status Poll[] (
+  if[not Opened] (feed(dead):) else()
+  u32 Revision = Function.call(Drivers.Usb:Devices:Revision []):
+  if[Revision != LastRevision] (
+   LastRevision = Revision:
+   if[Function.call(Drivers.Video:Stream:State []) <= 1] (Function.call(Drivers.Video:Stream:Open []):) else()
+   feed(alive):
+  ) else()
+  feed(Function.call(Drivers.Video:Stream:Poll [])):
+ )
+ noticed brain Draw[usize X,usize Y,usize W,usize H] (
+  Kernel.graphics.rectangle(X,Y,W,H,0x142019):
+  if[W < 32 or H < 32] (feed:) else()
+  u32 State = Function.call(Drivers.Video:Stream:State []):
+  if[State == 3 and Function.call(Drivers.Video:Stream:Codec [15,0,0,0,0]) != 0] (
+   u32 Rendered = Function.call(Drivers.Video:Stream:Codec [16,X,u32(Y),u32(W),u32(H)]):
+  ) else (
+   usize L = X + 16: usize T = Y + H / 2 - 14:
+   if[State == 0 or State == 1] (
+    Kernel.graphics.text(L,T,"No webcam connected",0xf2f7f4,20):
+    Kernel.graphics.text(L,T + 30,"Connect a USB webcam to start the preview.",0xb5c8bf,14):
+   ) else if[State == 2] (
+    Kernel.graphics.text(L,T,"Unsupported camera format",0xf2f7f4,20):
+    Kernel.graphics.text(L,T + 30,"This preview supports USB Video Class YUY2 cameras.",0xb5c8bf,14):
+   ) else if[State == 3] (
+    Kernel.graphics.text(L,T,"Waiting for a video frame",0xf2f7f4,20):
+   ) else (
+    Kernel.graphics.text(L,T,"Camera stream unavailable",0xf2f7f4,20):
+    Kernel.graphics.text(L,T + 30,"Reconnect the camera or reopen CameraOS to retry.",0xb5c8bf,14):
+   )
+  )
+ )
+)

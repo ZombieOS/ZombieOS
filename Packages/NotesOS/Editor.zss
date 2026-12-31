@@ -1,0 +1,38 @@
+.Design { display: flex; flex-direction: column; align-items: stretch; padding: 39px 8px 31px 8px; }
+.Body { flex-grow: 1; background: #172128; color: #E4EDEF; font-family: Consolas; font-size: 16px; padding: 10px; caret-color: #74DCCA; selection-background: #325D67; selection-color: #FAFFFF; border: none; }
+.StatusBar { position: absolute; width: 100%; background: #243139; }
+.Message { background: #243139; color: #BAD0D2; font-size: 14px; text-align: left; }
+.Position { background: #243139; color: #BAD0D2; font-size: 14px; text-align: right; }
+.FilePrompt { position: absolute; background: #243139; }
+.Name { border: none; background: #172128; color: #E4EDEF; font-size: 14px; caret-color: #74DCCA; selection-background: #325D67; selection-color: #FAFFFF; }
+.FileTab { position: absolute; background: #243139; color: #E4EDEF; border: none; font-size: 14px; border-radius: 3px; }
+.FileTab:hover { background: #365057; color: #F5FFFD; }
+.EditTab { position: absolute; background: #243139; color: #E4EDEF; border: none; font-size: 14px; border-radius: 3px; }
+.EditTab:hover { background: #365057; color: #F5FFFD; }
+.ViewTab { position: absolute; background: #243139; color: #E4EDEF; border: none; font-size: 14px; border-radius: 3px; }
+.ViewTab:hover { background: #365057; color: #F5FFFD; }
+.Apply { background: #3C766E; color: #F5FFFD; border: none; font-size: 14px; border-radius: 3px; }
+.Apply:hover { background: #365057; color: #F5FFFD; }
+.CancelPrompt { background: #243139; color: #E4EDEF; border: none; font-size: 14px; border-radius: 3px; }
+.CancelPrompt:hover { background: #365057; color: #F5FFFD; }
+.FileMenu { position: absolute; background: #293940; }
+.NewNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.NewNote:hover { background: #36565D; color: #F5FFFD; }
+.OpenNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.OpenNote:hover { background: #36565D; color: #F5FFFD; }
+.SaveNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.SaveNote:hover { background: #36565D; color: #F5FFFD; }
+.SaveCopy { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.SaveCopy:hover { background: #36565D; color: #F5FFFD; }
+.EditMenu { position: absolute; background: #293940; }
+.RevertNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.RevertNote:hover { background: #36565D; color: #F5FFFD; }
+.RestoreNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.RestoreNote:hover { background: #36565D; color: #F5FFFD; }
+.ClearNote { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.ClearNote:hover { background: #36565D; color: #F5FFFD; }
+.ViewMenu { position: absolute; background: #293940; }
+.Statistics { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.Statistics:hover { background: #36565D; color: #F5FFFD; }
+.StatusToggle { background: #293940; color: #E4EDEF; border: none; font-size: 14px; text-align: left; padding: 8px; }
+.StatusToggle:hover { background: #36565D; color: #F5FFFD; }

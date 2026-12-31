@@ -1,0 +1,792 @@
+zsharp = type.script
+
+noticed room Chrome[] (
+ u32 Accent = 0xa9fa69:
+ u32 Light = 0xeef7f1:
+ u32 Muted = 0xb1c6bd:
+ u32 Surface = 0x20352d:
+ u32 Border = 0x4a6156:
+ u8 PackageIcon = 0:
+ u32 LastClock = 0:
+ u32 LastStatus = 0:
+ status Sampled = dead:
+ status StatusOpen = dead:
+
+ noticed brain SetPackageIcon[u8 Item] (PackageIcon = Item:)
+ noticed u8 ActivePackageIcon[] (feed(PackageIcon):)
+ noticed brain SetAccent[u32 Color] (Accent = Color:)
+
+ noticed brain Round[usize X, usize Y, usize W, usize H, u32 Color] (
+  // A 5x5 password dot cannot accommodate the normal four-pixel corner.
+  if[W < 8 or H < 8] (
+   if[W < 3 or H < 3] (
+    Kernel.graphics.rectangle(X,Y,W,H,Color):
+   ) else (
+    Kernel.graphics.rectangle(X + 1,Y,W - 2,H,Color):
+    Kernel.graphics.rectangle(X,Y + 1,W,H - 2,Color):
+   )
+   feed:
+  ) else()
+  Kernel.graphics.rectangle(X + 4, Y, W - 8, H, Color):
+  Kernel.graphics.rectangle(X + 2, Y + 1, W - 4, H - 2, Color):
+  Kernel.graphics.rectangle(X + 1, Y + 2, W - 2, H - 4, Color):
+  Kernel.graphics.rectangle(X, Y + 4, W, H - 8, Color):
+ )
+
+ // Fill the large flyout with a ten-pixel radius. Each band is disjoint,
+ // keeping the slow framebuffer writes close to one per source pixel.
+ silent brain Panel[usize X, usize Y, usize W, usize H, u32 Color] (
+  usize Row = 0:
+  loop (
+   if[Row >= 9] (loop.end:) else()
+   usize Inset = 1:
+   if[Row == 0] (Inset = 8:) else if[Row == 1] (Inset = 5:) else if[Row == 2] (
+    Inset = 4:
+   ) else if[Row == 3] (Inset = 3:) else if[Row < 6] (Inset = 2:) else()
+   Kernel.graphics.rectangle(X + Inset, Y + Row, W - 2 * Inset, 1, Color):
+   Kernel.graphics.rectangle(X + Inset, Y + H - Row - 1, W - 2 * Inset, 1, Color):
+   Row = Row + 1:
+  )
+  Kernel.graphics.rectangle(X, Y + 9, W, H - 18, Color):
+ )
+
+ noticed brain Wallpaper[] (Function.call(Appearance:Backdrop:Draw []):)
+
+ // All shell and desktop icons share a 28 by 28 pixel canvas.
+ noticed brain Icon[u8 Item, usize X, usize Y] (
+  if[Item == 2] (
+   // A folded yellow folder with a sheet tucked behind the front flap.
+   Function.call(Taskbar:Chrome:Round [X + 1, Y + 2, 14, 10, 0xebaa3d]):
+   Function.call(Taskbar:Chrome:Round [X + 1, Y + 5, 26, 20, 0xe5a440]):
+   Kernel.graphics.rectangle(X + 4, Y + 8, 20, 10, 0xffe7a2):
+   Kernel.graphics.rectangle(X + 4, Y + 10, 18, 8, 0xfff3c7):
+   Function.call(Taskbar:Chrome:Round [X, Y + 11, 28, 15, 0xf6bb48]):
+   Kernel.graphics.rectangle(X + 3, Y + 12, 22, 1, 0xffdc78):
+   Kernel.graphics.rectangle(X + 3, Y + 23, 22, 2, 0xedaf3d):
+  ) else if[Item == 1] (
+   // Two devices, a blue glass desktop display and its smaller companion.
+   Function.call(Taskbar:Chrome:Round [X, Y + 3, 25, 18, 0x9cdae6]):
+   Kernel.graphics.rectangle(X + 2, Y + 5, 21, 13, 0x3b8cb5):
+   Kernel.graphics.rectangle(X + 3, Y + 6, 19, 2, 0x66bed1):
+   Kernel.graphics.rectangle(X + 10, Y + 21, 4, 3, 0x83a7b4):
+   Kernel.graphics.rectangle(X + 6, Y + 24, 12, 2, 0xcfdee2):
+   Kernel.graphics.rectangle(X + 21, Y + 12, 6, 14, 0x2d576b):
+   Kernel.graphics.rectangle(X + 20, Y + 13, 8, 12, 0x75bfd3):
+   Kernel.graphics.rectangle(X + 22, Y + 15, 4, 8, 0x285d79):
+   Kernel.graphics.rectangle(X + 23, Y + 24, 2, 1, 0xc9f2f3):
+  ) else if[Item == 0] (
+   Kernel.graphics.circle(X + 15, Y + 12, 10, 0xc98737):
+   Kernel.graphics.circle(X + 14, Y + 11, 9, 0xf3b84b):
+   Kernel.graphics.circle(X + 13, Y + 10, 7, 0xffcc60):
+   Kernel.graphics.circle(X + 12, Y + 8, 3, 0xffeaa4):
+   Kernel.graphics.rectangle(X + 1, Y + 24, 11, 2, 0x9be2bc):
+   Kernel.graphics.rectangle(X + 2, Y + 26, 9, 1, 0x54a789):
+   Kernel.graphics.rectangle(X + 21, Y + 24, 6, 2, 0x9be2bc):
+   Kernel.graphics.rectangle(X + 22, Y + 26, 4, 1, 0x54a789):
+  ) else if[Item == 5] (
+   // Overlapping translucent-looking cyan, coral and golden color wells.
+   Kernel.graphics.circle(X + 9, Y + 10, 8, 0x6bdaca):
+   Kernel.graphics.circle(X + 19, Y + 10, 8, 0xf59aab):
+   Kernel.graphics.circle(X + 14, Y + 19, 8, 0xf5cd6a):
+   Kernel.graphics.circle(X + 8, Y + 8, 3, 0xa6f5e4):
+   Kernel.graphics.circle(X + 19, Y + 8, 3, 0xffbed0):
+   Kernel.graphics.circle(X + 13, Y + 17, 3, 0xffe79c):
+  ) else if[Item == 6] (
+   // A lime wedge. Its flat cut reveals the pale rind and green segments.
+   Kernel.graphics.circle(X + 14, Y + 15, 12, 0x66b650):
+   Kernel.graphics.circle(X + 14, Y + 15, 10, 0xd7f3a1):
+   Kernel.graphics.circle(X + 14, Y + 15, 8, 0xabdf64):
+   Kernel.graphics.rectangle(X + 13, Y + 14, 2, 9, 0xd7f3a1):
+   usize I = 0:
+   loop (
+    if[I >= 6] (loop.end:) else()
+    Kernel.graphics.rectangle(X + 13 - I, Y + 15 + I, 2, 1, 0xd7f3a1):
+    Kernel.graphics.rectangle(X + 14 + I, Y + 15 + I, 2, 1, 0xd7f3a1):
+    I = I + 1:
+   )
+   Kernel.graphics.rectangle(X + 8, Y + 12, 13, 2, 0xd7f3a1):
+   Kernel.graphics.rectangle(X + 14, Y + 1, 2, 5, 0x649e57):
+   Kernel.graphics.rectangle(X + 16, Y + 1, 4, 2, 0x8cd282):
+  ) else if[Item == 10] (
+   Function.call(Taskbar:Chrome:Round [X + 1,Y + 2,26,24,0x82cca5]):
+   Function.call(Taskbar:Chrome:Round [X + 3,Y + 4,22,20,0x213e32]):
+   Kernel.graphics.rectangle(X + 5,Y + 16,4,2,0xaeed8b):
+   Kernel.graphics.rectangle(X + 8,Y + 12,2,5,0xaeed8b):
+   Kernel.graphics.rectangle(X + 9,Y + 9,2,4,0xaeed8b):
+   Kernel.graphics.rectangle(X + 11,Y + 11,2,6,0xaeed8b):
+   Kernel.graphics.rectangle(X + 13,Y + 15,2,5,0xaeed8b):
+   Kernel.graphics.rectangle(X + 15,Y + 13,2,5,0xaeed8b):
+   Kernel.graphics.rectangle(X + 17,Y + 11,2,3,0xaeed8b):
+   Kernel.graphics.rectangle(X + 19,Y + 12,4,2,0xaeed8b):
+  ) else if[Item == 11] (
+   Function.call(Taskbar:Chrome:Round [X + 3,Y + 2,22,24,0x88cead]):
+   Kernel.graphics.rectangle(X + 6,Y + 4,16,20,0xe1f5dd):
+   Kernel.graphics.rectangle(X + 8,Y + 9,12,2,0x539879):
+   Kernel.graphics.rectangle(X + 8,Y + 14,12,2,0x539879):
+   Kernel.graphics.rectangle(X + 8,Y + 19,8,2,0x539879):
+  ) else if[Item == 12] (
+   Function.call(Taskbar:Chrome:Round [X + 7,Y + 3,12,7,0x93b1bc]):
+   Function.call(Taskbar:Chrome:Round [X,Y + 7,28,18,0x88a3b0]):
+   Kernel.graphics.circle(X + 14,Y + 16,7,0x273e46):
+   Kernel.graphics.circle(X + 14,Y + 16,4,0x60c5cb):
+   Kernel.graphics.rectangle(X + 22,Y + 10,3,2,0xf1f7da):
+  ) else if[Item == 8 or Item == 9] (
+   if[Item == 8] (
+    Function.call(Taskbar:Chrome:Round [X + 1, Y + 3, 26, 22, 0x7abbb2]):
+    Kernel.graphics.rectangle(X + 4, Y + 9, 20, 13, 0x245957):
+    Kernel.graphics.rectangle(X + 5, Y + 5, 3, 2, 0xd5ece4):
+   ) else (
+    Function.call(Taskbar:Chrome:Round [X, Y + 6, 28, 16, 0x9bb2dc]):
+    Kernel.graphics.rectangle(X + 5, Y + 13, 8, 2, 0x2a3852):
+    Kernel.graphics.rectangle(X + 8, Y + 10, 2, 8, 0x2a3852):
+    Kernel.graphics.circle(X + 19, Y + 15, 2, 0x394967):
+    Kernel.graphics.circle(X + 23, Y + 11, 2, 0x394967):
+   )
+  ) else (
+   // Four split facets keep the green Start mark legible at taskbar size.
+   Kernel.graphics.rectangle(X + 2, Y + 2, 11, 11, 0xd4f5b6):
+   Kernel.graphics.rectangle(X + 15, Y + 2, 11, 11, Accent):
+   Kernel.graphics.rectangle(X + 2, Y + 15, 11, 11, 0x70d49c):
+   Kernel.graphics.rectangle(X + 15, Y + 15, 11, 11, 0x48b889):
+  )
+ )
+
+ // The first four buttons are pinned. Packaged windows have stable IDs
+ // independent of their z-order, so focusing a window never moves its button.
+ silent usize SlotCount[] (
+  usize Count = 4:
+  u8 Id = 4:
+  loop (
+   if[Id > 14] (loop.end:) else()
+   if[Function.call(Windows:Stack:Alive [Id])] (Count = Count + 1:) else()
+   Id = Id + 1:
+  )
+  feed(Count):
+ )
+
+ silent u8 WindowAt[usize Slot] (
+  if[Slot == 0] (feed(0):) else if[Slot < 4] (feed(u8(4 - Slot)):) else()
+  usize Next = 4:
+  u8 Id = 4:
+  loop (
+   if[Id > 14] (loop.end:) else()
+   if[Function.call(Windows:Stack:Alive [Id])] (
+    if[Slot == Next] (feed(Id):) else()
+    Next = Next + 1:
+   ) else()
+   Id = Id + 1:
+  )
+  feed(0):
+ )
+
+ silent usize Pitch[usize W, usize Count, u32 Head] (
+  usize Space = W:
+  if[Head == 0] (Space = W - 206:) else()
+  if[Space / Count < 48] (feed(Space / Count):) else()
+  feed(48):
+ )
+
+ silent usize BarLeft[usize W, usize Span, u32 Head] (
+  usize Centered = (W - Span) / 2:
+  if[Head == 0 and Centered + Span > W - 206] (feed(W - 206 - Span):) else()
+  feed(Centered):
+ )
+
+ // One stable sample of the guest's hardware clock. Zero means unavailable.
+ noticed u32 ClockValue[] import[zos_taskbar_clock]:
+
+ silent brain Pair[usize X, usize Y, u32 N, u32 Color, usize Size, usize Advance] (
+  Kernel.graphics.number(X, Y, u64(N / 10), Color, Size):
+  Kernel.graphics.number(X + Advance, Y, u64(N % 10), Color, Size):
+ )
+
+ // Capture status once for both the icons and the open flyout. An enumerated
+ // radio and a configured wired link are independent facts.
+ noticed u32 StatusWord[] (
+  u32 Value = 0:
+  if[Function.call(Drivers.Pci:Bus:HasRtl8821ce []) or Function.call(Drivers.Pci:Bus:HasRtl8851be [])] (Value = Value + 1:) else()
+  u32 Radios = Function.call(Drivers.Usb:Devices:BluetoothHciCount []):
+  if[Radios > 0] (Value = Value + 2:) else()
+  if[Function.call(Drivers.Audio:Speaker:Ready [])] (Value = Value + 4:) else()
+  u32 Power = Function.call(Drivers.Power:Battery:Inventory []):
+  if[Kernel.bits.and(Power,u32(1)) != 0] (Value = Value + 8:) else()
+  if[Kernel.bits.and(Power,u32(2)) != 0] (Value = Value + 1024:) else()
+  u8 Link = Function.call(Drivers.Network:IPv4:ActiveLink []):
+  if[Link == 1 or Link == 2] (
+   Value = Value + 32:
+   if[Function.call(Drivers.Network:IPv4:Address []) != 0] (Value = Value + 16:) else()
+  ) else()
+  if[Function.call(Drivers.Station:Client:Stage []) == 6] (
+   Value = Value + 0x04000000:
+   if[Link == 3 and Function.call(Drivers.Network:IPv4:Address []) != 0] (Value = Value + 0x08000000:) else()
+  ) else()
+  if[Function.call(Drivers.Usb:Devices:AudioOutputCount []) > 0] (Value = Value + 64:) else()
+  // The responding HCI slot can belong to any radio on a multi-adapter PC.
+  if[Radios == 1 and Function.call(Drivers.Usb:Devices:HasRealtekBluetooth [])] (Value = Value + 128:) else()
+  if[Function.call(Drivers.Usb:Devices:BluetoothResponding [])] (Value = Value + 256:) else()
+  if[Function.call(Drivers.RealtekBluetooth:Firmware:Busy [])] (Value = Value + 2097152:) else if[Function.call(Drivers.RealtekBluetooth:Firmware:Failed [])] (Value = Value + 4194304:) else()
+  u32 PairState = Function.call(Drivers.BlueLink:Peer:State []):
+  if[PairState == 5] (
+   Value = Value + 0x00800000:
+   if[Function.call(Drivers.BtAcl:Media:State []) == 2] (Value = Value + 0x01000000:) else()
+  ) else if[PairState > 0 and PairState < 5] (Value = Value + 0x02000000:) else()
+  if[Function.call(Drivers.Pci:Bus:HdaCount []) != 0] (Value = Value + 512:) else()
+  if[Function.call(Drivers.Network:IPv4:ActiveLink []) == 2] (Value = Value + 65536:) else()
+  u32 Adapter = Function.call(Drivers.Net:Ethernet:Adapter []):
+  if[Adapter == 2] (Value = Value + 2048:) else if[Adapter == 1] (Value = Value + 4096:) else if[Adapter == 3] (Value = Value + 32768:) else()
+  if[Function.call(Drivers.Pci:Bus:EthernetCount []) != 0] (Value = Value + 8192:) else()
+  if[Function.call(Drivers.Net:Ethernet:ControllerReady [])] (Value = Value + 16384:) else()
+  feed(Value):
+ )
+
+ silent brain StatusIcon[u8 Item, usize X, usize Y, u32 C] (
+  if[Item == 0] (
+   // Three nested arcs and their center dot.
+   Kernel.graphics.rectangle(X + 5,Y + 3,10,2,C):
+   Kernel.graphics.rectangle(X + 2,Y + 4,3,2,C):
+   Kernel.graphics.rectangle(X,Y + 6,2,2,C):
+   Kernel.graphics.rectangle(X + 15,Y + 4,3,2,C):
+   Kernel.graphics.rectangle(X + 18,Y + 6,2,2,C):
+   Kernel.graphics.rectangle(X + 7,Y + 7,6,2,C):
+   Kernel.graphics.rectangle(X + 4,Y + 9,3,2,C):
+   Kernel.graphics.rectangle(X + 13,Y + 9,3,2,C):
+   Kernel.graphics.rectangle(X + 8,Y + 11,4,2,C):
+   Kernel.graphics.circle(X + 10,Y + 16,2,C):
+  ) else if[Item == 1] (
+   Kernel.graphics.rectangle(X + 9,Y + 1,2,18,C):
+   usize I = 0:
+   loop (
+    if[I >= 6] (loop.end:) else()
+    Kernel.graphics.rectangle(X + 10 + I,Y + 1 + I,2,2,C):
+    Kernel.graphics.rectangle(X + 10 + I,Y + 16 - I,2,2,C):
+    I = I + 1:
+   )
+   I = 0:
+   loop (
+    if[I >= 10] (loop.end:) else()
+    Kernel.graphics.rectangle(X + 5 + I,Y + 4 + I,2,2,C):
+    Kernel.graphics.rectangle(X + 5 + I,Y + 14 - I,2,2,C):
+    I = I + 1:
+   )
+  ) else if[Item == 2] (
+   Kernel.graphics.rectangle(X + 1,Y + 7,5,7,C):
+   usize I = 0:
+   loop (
+    if[I >= 5] (loop.end:) else()
+    Kernel.graphics.rectangle(X + 6 + I,Y + 7 - I,1,7 + 2 * I,C):
+    I = I + 1:
+   )
+   if[Kernel.bits.and(LastStatus,u32(0x01000004)) != 0] (
+    Kernel.graphics.rectangle(X + 13,Y + 7,2,7,C):
+    Kernel.graphics.rectangle(X + 16,Y + 4,2,3,C):
+    Kernel.graphics.rectangle(X + 18,Y + 7,2,7,C):
+    Kernel.graphics.rectangle(X + 16,Y + 14,2,3,C):
+   ) else (
+    I = 0:
+    loop (
+     if[I >= 6] (loop.end:) else()
+     Kernel.graphics.rectangle(X + 13 + I,Y + 7 + I,1,2,C):
+     Kernel.graphics.rectangle(X + 13 + I,Y + 12 - I,1,2,C):
+     I = I + 1:
+    )
+   )
+  ) else if[Item == 3] (
+   Kernel.graphics.rectangle(X + 1,Y + 5,16,2,C):
+   Kernel.graphics.rectangle(X + 1,Y + 15,16,2,C):
+   Kernel.graphics.rectangle(X,Y + 7,2,8,C):
+   Kernel.graphics.rectangle(X + 16,Y + 7,2,8,C):
+   Kernel.graphics.rectangle(X + 19,Y + 9,2,4,C):
+   // A question mark means no capacity sample is available.
+   Kernel.graphics.rectangle(X + 6,Y + 8,5,1,C):
+   Kernel.graphics.rectangle(X + 10,Y + 9,1,2,C):
+   Kernel.graphics.rectangle(X + 8,Y + 11,2,1,C):
+   Kernel.graphics.rectangle(X + 8,Y + 13,1,1,C):
+  ) else (
+   Kernel.graphics.rectangle(X + 1,Y + 3,17,2,C):
+   Kernel.graphics.rectangle(X + 1,Y + 5,2,9,C):
+   Kernel.graphics.rectangle(X + 16,Y + 5,2,9,C):
+   Kernel.graphics.rectangle(X + 3,Y + 13,13,2,C):
+   Kernel.graphics.rectangle(X + 9,Y + 15,2,2,C):
+   Kernel.graphics.rectangle(X + 6,Y + 17,8,2,C):
+  )
+ )
+
+ silent u32 StatusColor[u8 Item] (
+  if[Item == 0 and Kernel.bits.and(LastStatus,u32(0x04000000)) != 0] (feed(Accent):) else()
+  if[Item == 0 and Kernel.bits.and(LastStatus,u32(1)) != 0] (feed(0xb5cbbd):) else()
+  if[Item == 1 and Kernel.bits.and(LastStatus,u32(0x00800000)) != 0] (feed(Accent):) else()
+  if[Item == 1 and Kernel.bits.and(LastStatus,u32(2)) != 0] (feed(0xb5cbbd):) else()
+  if[Item == 2 and Kernel.bits.and(LastStatus,u32(0x01000004)) != 0] (feed(Accent):) else()
+  if[Item == 3 and Kernel.bits.and(LastStatus,u32(8)) != 0] (feed(0xb5cbbd):) else()
+  if[Item == 4 and Kernel.bits.and(LastStatus,u32(16)) != 0] (feed(Accent):) else()
+  feed(0x899e91):
+ )
+
+ noticed u8 StatusRows[] (
+  if[Kernel.bits.and(Function.call(Drivers.Power:Battery:Inventory []),u32(2)) != 0] (feed(4):) else()
+  feed(5):
+ )
+
+ noticed u8 StatusItem[u8 Row, u32 Word] (
+  if[Row == 3 and Kernel.bits.and(Word,u32(1024)) != 0] (feed(4):) else()
+  feed(Row):
+ )
+
+ silent usize StatusPanelHeight[] (
+  feed(96 + usize(Function.call(Taskbar:Chrome:StatusRows [])) * 47):
+ )
+
+ silent brain Tray[] (
+  usize Right = Function.call(Compositor:Canvas:PrimaryWidth []):
+  usize Top = Function.call(Compositor:Canvas:PrimaryHeight []) - 48:
+  usize X = Right - 196:
+  Kernel.graphics.rectangle(X, Top + 2, 196, 46, 0x14271f):
+  if[StatusOpen] (Function.call(Taskbar:Chrome:Round [X,Top + 5,108,38,0x334a3e]):) else()
+  u8 I = 0:
+  loop (
+   if[I >= 4] (loop.end:) else()
+   u8 Icon = Function.call(Taskbar:Chrome:StatusItem [I,LastStatus]):
+   Function.call(Taskbar:Chrome:StatusIcon [Icon,X + 6 + usize(I) * 26,Top + 13,Function.call(Taskbar:Chrome:StatusColor [Icon])]):
+   I = I + 1:
+  )
+  Kernel.graphics.rectangle(Right - 85,Top + 12,1,24,0x3a4c42):
+  usize TimeX = Right - 78:
+  usize TimeY = Top + 5:
+  if[LastClock == 0] (
+   Kernel.graphics.text(TimeX + 17,Top + 15,"--:--",Muted,15):
+   feed:
+  ) else()
+  Function.call(Taskbar:Chrome:Pair [TimeX, TimeY, LastClock / 64 % 32, Light, 14, 8]):
+  Kernel.graphics.text(TimeX + 16, TimeY, ":", Light, 14):
+  Function.call(Taskbar:Chrome:Pair [TimeX + 20, TimeY, LastClock % 64, Light, 14, 8]):
+  Kernel.graphics.text(TimeX + 40, TimeY + 2, "UTC", Muted, 12):
+  usize DateY = Top + 25:
+  Function.call(Taskbar:Chrome:Pair [TimeX, DateY, LastClock / 65536 % 16, Muted, 12, 7]):
+  Kernel.graphics.text(TimeX + 15, DateY, "/", Muted, 12):
+  Function.call(Taskbar:Chrome:Pair [TimeX + 20, DateY, LastClock / 2048 % 32, Muted, 12, 7]):
+  Kernel.graphics.text(TimeX + 35, DateY, "/", Muted, 12):
+  Kernel.graphics.number(TimeX + 40, DateY, u64(2000 + LastClock / 1048576), Muted, 12):
+ )
+
+ noticed status TrayOpen[] (feed(StatusOpen):)
+ noticed brain DismissTray[] (StatusOpen = dead:)
+ noticed brain ToggleTray[] (
+  StatusOpen = not StatusOpen:
+  if[StatusOpen] (
+   LastStatus = Function.call(Taskbar:Chrome:StatusWord []):
+   Kernel.serial.write("ZOS_TRAY_OPEN status="): Kernel.serial.number(LastStatus): Kernel.serial.write("\n"):
+  ) else()
+ )
+
+ // Each row names the enumerated hardware and, separately, the capability
+ // the corresponding driver has actually established.
+ noticed brain DeviceRow[u8 Item, usize LabelX, usize ValueX, usize Y, usize Right, u32 Word] (
+  if[Item == 0] (
+   Kernel.graphics.text(LabelX,Y,"Wi-Fi",Light,15):
+   if[Function.call(Drivers.Wireless:Radio:Using8851be [])] (
+    if[Function.call(Drivers.Station:Client:Stage []) != 0] (Kernel.graphics.text(LabelX,Y + 19,"RTL8851BE",Muted,12):) else()
+   ) else if[Function.call(Drivers.Pci:Bus:HasRtl8821ce [])] (
+    Kernel.graphics.text(LabelX,Y + 19,"RTL8821CE",Muted,12):
+   ) else()
+   Function.call(WifiSettings:Networks:Connection [ValueX,Y,Right]):
+  ) else if[Item == 1] (
+   Kernel.graphics.text(LabelX,Y,"Bluetooth",Light,15):
+   if[Kernel.bits.and(Word,u32(2)) != 0] (
+    if[Kernel.bits.and(Word,u32(128)) != 0] (
+     Kernel.graphics.text(ValueX,Y,"Realtek USB Bluetooth",Light,15):
+    ) else (Kernel.graphics.text(ValueX,Y,"USB Bluetooth controller",Light,15):)
+    if[Kernel.bits.and(Word,u32(2097152)) != 0] (
+     Kernel.graphics.text(ValueX,Y + 19,"Loading controller firmware...",Muted,13):
+    ) else if[Kernel.bits.and(Word,u32(4194304)) != 0] (
+     Kernel.graphics.text(ValueX,Y + 19,"Controller firmware setup failed",Muted,13):
+    ) else if[Kernel.bits.and(Word,u32(0x00800000)) != 0] (
+     Kernel.graphics.text(ValueX,Y + 19,"Encrypted connection",Muted,13):
+    ) else if[Kernel.bits.and(Word,u32(0x02000000)) != 0] (
+     if[Function.call(Drivers.BlueLink:Peer:Reconnecting [])] (Kernel.graphics.text(ValueX,Y + 19,"Reconnecting...",Muted,13):) else (
+      Kernel.graphics.text(ValueX,Y + 19,"Pairing in Devices...",Muted,13):)
+    ) else if[Kernel.bits.and(Word,u32(256)) != 0] (
+     Kernel.graphics.text(ValueX,Y + 19,"Controller ready / scan in Devices",Muted,13):
+    ) else (Kernel.graphics.text(ValueX,Y + 19,"Detected / pairing unavailable",Muted,13):)
+   ) else (Kernel.graphics.text(ValueX,Y,"No USB radio detected",Muted,14):)
+  ) else if[Item == 2] (
+   Kernel.graphics.text(LabelX,Y,"Audio",Light,15):
+   if[Kernel.bits.and(Word,u32(0x01000000)) != 0] (
+    usize Name = Function.call(Drivers.Bluetooth:Radio:ResultName [Function.call(Drivers.BlueLink:Peer:Selected [])]):
+    if[Name == 0] (Kernel.graphics.text(ValueX,Y,"Bluetooth headphones",Light,15):) else (
+     Function.call(Desktop:Shell:Product [Name,ValueX,Y,ValueX + 224,Light,15]):
+    )
+    Kernel.graphics.text(ValueX,Y + 19,"Bluetooth stereo / SBC",Muted,13):
+   ) else if[Kernel.bits.and(Word,u32(4)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"USB audio / playback ready",Light,15):
+   ) else if[Kernel.bits.and(Word,u32(64)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"USB audio output",Light,15):
+    Kernel.graphics.text(ValueX,Y + 19,"Playback driver inactive",Muted,13):
+   ) else if[Kernel.bits.and(Word,u32(512)) != 0] (
+    u32 Model = Function.call(Drivers.Pci:Bus:HdaModel []):
+    if[Model == 3] (Kernel.graphics.text(ValueX,Y,"Intel HD Audio + Arc display audio",Light,15):) else if[Model == 2] (
+     Kernel.graphics.text(ValueX,Y,"Intel Arc display audio",Light,15):
+    ) else if[Model == 1] (Kernel.graphics.text(ValueX,Y,"Intel HD Audio",Light,15):) else (
+     Kernel.graphics.text(ValueX,Y,"HD Audio controller",Light,15):
+    )
+    Kernel.graphics.text(ValueX,Y + 19,"Playback driver needed",Muted,13):
+   ) else (Kernel.graphics.text(ValueX,Y,"No output detected",Muted,14):)
+  ) else if[Item == 3] (
+   Kernel.graphics.text(LabelX,Y,"Battery",Light,15):
+   if[Kernel.bits.and(Word,u32(8)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"Battery listed by firmware",Light,15):
+    Kernel.graphics.text(ValueX,Y + 19,"Charge level unavailable",Muted,13):
+   ) else (Kernel.graphics.text(ValueX,Y,"No battery data from firmware",Muted,14):)
+  ) else (
+   Kernel.graphics.text(LabelX,Y,"Ethernet",Light,15):
+   if[Kernel.bits.and(Word,u32(65536)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"USB Ethernet / tethering",Light,15):
+   ) else if[Kernel.bits.and(Word,u32(2048)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"Realtek RTL8168 family",Light,15):
+   ) else if[Kernel.bits.and(Word,u32(4096)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"VirtIO Ethernet",Light,15):
+   ) else if[Kernel.bits.and(Word,u32(32768)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"Realtek RTL8139C+",Light,15):
+   ) else if[Kernel.bits.and(Word,u32(8192)) != 0] (
+    Kernel.graphics.text(ValueX,Y,"PCI Ethernet controller",Light,15):
+   ) else (Kernel.graphics.text(ValueX,Y,"No adapter detected",Muted,14): feed:)
+   if[Kernel.bits.and(Word,u32(48)) == 48] (
+    Kernel.graphics.text(ValueX,Y + 19,"Connected / IPv4 configured",Light,13):
+   ) else if[Kernel.bits.and(Word,u32(32)) != 0] (
+    Kernel.graphics.text(ValueX,Y + 19,"Link up / waiting for address",Muted,13):
+   ) else if[Kernel.bits.and(Word,u32(16384)) != 0] (
+    Kernel.graphics.text(ValueX,Y + 19,"Driver ready / no cable link",Muted,13):
+   ) else (Kernel.graphics.text(ValueX,Y + 19,"Driver inactive",Muted,13):)
+  )
+ )
+
+ noticed brain DrawTray[] (
+  if[not StatusOpen] (feed:) else()
+  usize L = Function.call(Compositor:Canvas:PrimaryWidth []) - 414:
+  usize H = Function.call(Taskbar:Chrome:StatusPanelHeight []):
+  usize T = Function.call(Compositor:Canvas:PrimaryHeight []) - 56 - H:
+  Function.call(Taskbar:Chrome:Panel [L + 1,T + 3,402,H,0x101e18]):
+  Function.call(Taskbar:Chrome:Panel [L,T,402,H,Border]):
+  Function.call(Taskbar:Chrome:Panel [L + 1,T + 1,400,H - 2,Surface]):
+  Kernel.graphics.text(L + 20,T + 13,"Device status",Light,20):
+  u8 Count = Function.call(Taskbar:Chrome:StatusRows []):
+  u8 I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   usize Row = T + 53 + usize(I) * 47:
+   u8 Item = Function.call(Taskbar:Chrome:StatusItem [I,LastStatus]):
+   Function.call(Taskbar:Chrome:StatusIcon [Item,L + 20,Row,Function.call(Taskbar:Chrome:StatusColor [Item])]):
+   Function.call(Taskbar:Chrome:DeviceRow [Item,L + 53,L + 139,Row,L + 390,LastStatus]):
+   I = I + 1:
+  )
+  usize Footer = T + H - 42:
+  Kernel.graphics.rectangle(L + 1,Footer,400,1,Border):
+  Kernel.graphics.text(L + 20,Footer + 14,"Open Devices",Light,14):
+  Kernel.graphics.text(L + 367,Footer + 12,">",Accent,16):
+ )
+
+ noticed u8 StatusHit[usize X, usize Y] (
+  usize W = Function.call(Compositor:Canvas:PrimaryWidth []):
+  usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+  if[X >= W - 196 and X < W - 88 and Y >= H - 44 and Y < H - 4] (feed(12):) else()
+  if[StatusOpen and X >= W - 414 and X < W - 12 and Y >= H - 56 - Function.call(Taskbar:Chrome:StatusPanelHeight []) and Y < H - 56] (
+   if[Y >= H - 97] (feed(13):) else()
+   usize WifiY = H - 56 - Function.call(Taskbar:Chrome:StatusPanelHeight []) + 48:
+   if[Y >= WifiY and Y < WifiY + 47] (feed(14):) else()
+   feed(254):
+  ) else()
+  feed(255):
+ )
+
+ noticed status RefreshTray[] (
+  u32 Clock = Function.call(Taskbar:Chrome:ClockValue []):
+  u32 Snapshot = Function.call(Taskbar:Chrome:StatusWord []):
+  status Changed = not Sampled or Snapshot != LastStatus:
+  if[not Changed and Clock == LastClock] (feed(dead):) else()
+  LastClock = Clock: LastStatus = Snapshot: Sampled = alive:
+  Function.call(Desktop:Shell:HideCursor []):
+  Function.call(Taskbar:Chrome:Tray []):
+  Function.call(Taskbar:Chrome:DrawTray []):
+  feed(Changed):
+ )
+
+ silent brain DrawBar[u32 Head, status Start] (
+  usize W = Function.call(Compositor:Canvas:Output [Head,1]):
+  usize Top = Function.call(Compositor:Canvas:Output [Head,2]) - 48:
+  usize Origin = Function.call(Compositor:Canvas:Output [Head,3]):
+  usize Count = Function.call(Taskbar:Chrome:SlotCount []):
+  usize Step = Function.call(Taskbar:Chrome:Pitch [W,Count,Head]):
+  usize Left = Origin + Function.call(Taskbar:Chrome:BarLeft [W,Step * Count,Head]):
+  Kernel.graphics.rectangle(Origin, Top, W, 48, 0x14271f):
+  Kernel.graphics.rectangle(Origin, Top, W, 1, 0x526858):
+  Kernel.graphics.rectangle(Origin, Top + 1, W, 1, 0x263c31):
+  usize Slot = 0:
+  loop (
+   if[Slot >= Count] (loop.end:) else()
+   usize X = Left + Slot * Step:
+   u8 Id = Function.call(Taskbar:Chrome:WindowAt [Slot]):
+   u8 Item = 3:
+   if[Slot < 4] (Item = u8(3 - Slot):) else (Item = Function.call(Windows:Stack:Icon [Id]):)
+   status Active = (Slot == 0 and Start and Head == 0) or (Slot != 0 and not Start and not StatusOpen and Function.call(Windows:Stack:Focused []) == Id):
+   status Running = Slot != 0 and Function.call(Windows:Stack:Alive [Id]):
+   if[Active] (
+    Function.call(Taskbar:Chrome:Round [X + 2, Top + 4, Step - 4, 40, 0x334a3e]):
+   ) else()
+   Function.call(Taskbar:Chrome:Icon [Item,X + Step / 2 - 14,Top + 9]):
+   if[Active] (
+    Kernel.graphics.rectangle(X + Step / 2 - 6, Top + 40, 12, 3, Accent):
+   ) else if[Running] (
+    Kernel.graphics.rectangle(X + Step / 2 - 3, Top + 40, 6, 3, Muted):
+   ) else()
+   Slot = Slot + 1:
+  )
+ )
+ noticed brain Bar[u8 State, status Start] (
+  u32 Head = 0:
+  u32 Heads = u32(Function.call(Compositor:Canvas:Output [0,0])):
+  loop (
+   if[Head >= Heads] (loop.end:) else()
+   Function.call(Taskbar:Chrome:DrawBar [Head,Start]):
+   Head = Head + 1:
+  )
+  if[not Sampled] (
+   LastClock = Function.call(Taskbar:Chrome:ClockValue []):
+   LastStatus = Function.call(Taskbar:Chrome:StatusWord []):
+   Sampled = alive:
+  ) else()
+  Function.call(Taskbar:Chrome:Tray []):
+  Function.call(Taskbar:Chrome:DrawTray []):
+ )
+
+ noticed u8 BarHit[usize X, usize Y] (
+  u8 StatusAction = Function.call(Taskbar:Chrome:StatusHit [X,Y]):
+  if[StatusAction != 255] (feed(StatusAction):) else()
+  u32 Head = Function.call(Compositor:Canvas:HeadAt [X]):
+  usize W = Function.call(Compositor:Canvas:Output [Head,1]):
+  usize H = Function.call(Compositor:Canvas:Output [Head,2]):
+  usize Origin = Function.call(Compositor:Canvas:Output [Head,3]):
+  if[Y < H - 48 or Y >= H or X >= Origin + W] (feed(255):) else()
+  usize Count = Function.call(Taskbar:Chrome:SlotCount []):
+  usize Step = Function.call(Taskbar:Chrome:Pitch [W,Count,Head]):
+  usize Left = Origin + Function.call(Taskbar:Chrome:BarLeft [W,Step * Count,Head]):
+  if[X < Left or X >= Left + Count * Step] (feed(254):) else()
+  usize Slot = (X - Left) / Step:
+  if[Slot == 0] (feed(3):) else if[Slot < 4] (feed(u8(3 - Slot)):) else()
+  feed(32 + Function.call(Taskbar:Chrome:WindowAt [Slot])):
+ )
+
+ // Each clickable rectangle also supplies a keyboard focus stop. Rendering and
+ // hit testing use the same geometry at every primary monitor resolution.
+ usize Controls = 0:
+ u8 Stops = 0:
+ u8 View = 0:
+ usize Page = 0:
+ usize PageSize = 1:
+ usize PanelX = 0:
+ usize PanelY = 0:
+ usize PanelW = 0:
+ usize PanelH = 0:
+ noticed brain Home[] (View = 0: Page = 0:)
+ noticed status Inside[] (feed(View != 0):)
+ noticed usize MenuHeight[] (
+  if[Function.call(Compositor:Canvas:PrimaryHeight []) < 550] (feed(312):) else()
+  feed(336):
+ )
+ silent status Register[u8 Action, usize X, usize Y, usize W, usize H, u8 Focus] (
+  if[Controls == 0 or Stops >= 126] (feed(dead):) else()
+  usize R = Controls + usize(Stops) * 20:
+  Kernel.memory.write32(R,u32(X)): Kernel.memory.write32(R + 4,u32(Y)):
+  Kernel.memory.write32(R + 8,u32(W)): Kernel.memory.write32(R + 12,u32(H)):
+  Kernel.memory.write8(R + 16,Action): Stops = Stops + 1:
+  feed(Stops - 1 == Focus):
+ )
+ noticed u8 MenuItem[u8 Index] (
+  if[Index >= Stops] (feed(254):) else()
+  feed(Kernel.memory.read8(Controls + usize(Index) * 20 + 16)):
+ )
+ noticed u8 MenuHit[usize X, usize Y] (
+  if[X < PanelX or X >= PanelX + PanelW or Y < PanelY or Y >= PanelY + PanelH] (feed(255):) else()
+  u8 I = 0:
+  loop (
+   if[I >= Stops] (loop.end:) else()
+   usize R = Controls + usize(I) * 20:
+   usize L = usize(Kernel.memory.read32(R)): usize T = usize(Kernel.memory.read32(R + 4)):
+   if[X >= L and Y >= T and X < L + usize(Kernel.memory.read32(R + 8)) and Y < T + usize(Kernel.memory.read32(R + 12))] (feed(Function.call(Taskbar:Chrome:MenuItem [I])):) else()
+   I = I + 1:
+  )
+  feed(254):
+ )
+ noticed u8 Step[u8 Focus, u8 Dir] (
+  if[Stops == 0 or Focus >= Stops] (feed(0):) else()
+  if[Dir == 1] (feed((Focus + 1) % Stops):) else if[Dir == 2] (feed(u8((usize(Focus) + usize(Stops) - 1) % usize(Stops))):) else()
+  usize Base = Controls + usize(Focus) * 20:
+  i32 X = i32(Kernel.memory.read32(Base) + Kernel.memory.read32(Base + 8) / 2):
+  i32 Y = i32(Kernel.memory.read32(Base + 4) + Kernel.memory.read32(Base + 12) / 2):
+  i32 Best = 2147483647:
+  u8 Dest = Focus: u8 I = 0:
+  loop (
+   if[I >= Stops] (loop.end:) else()
+   usize R = Controls + usize(I) * 20:
+   i32 DX = i32(Kernel.memory.read32(R) + Kernel.memory.read32(R + 8) / 2) - X:
+   i32 DY = i32(Kernel.memory.read32(R + 4) + Kernel.memory.read32(R + 12) / 2) - Y:
+   if[Dir == 4] (DY = 0 - DY:) else()
+   if[DX < 0] (DX = 0 - DX:) else()
+   if[DY > 8] (
+    i32 Distance = DY + DX * 5:
+    if[Distance < Best] (Best = Distance: Dest = I:) else()
+   ) else()
+   I = I + 1:
+  )
+  feed(Dest):
+ )
+ noticed status Navigate[u8 Action] (
+  if[Action == 196] (Function.call(Taskbar:Chrome:Home []):) else if[Action == 194 and Page > 0] (
+   Page = Page - 1:
+  ) else if[Action == 195] (Page = Page + 1:) else if[Action == 193 or (Action >= 200 and Action <= 207)] (
+   View = Action: Page = 0:
+  ) else (feed(dead):)
+  Kernel.serial.write("ZOS_START_VIEW id="): Kernel.serial.number(u64(View)): Kernel.serial.write(" page="): Kernel.serial.number(u64(Page)): Kernel.serial.write("\n"):
+  feed(alive):
+ )
+ silent brain Caption[u8 Id, usize X, usize Y, u32 Color, u32 Size] (
+  if[Id == 200] (Kernel.graphics.text(X,Y,"Other",Color,Size):) else if[Id == 201] (
+   Kernel.graphics.text(X,Y,"Games",Color,Size):
+  ) else if[Id == 202] (Kernel.graphics.text(X,Y,"Entertainment",Color,Size):) else if[Id == 203] (
+   Kernel.graphics.text(X,Y,"Music",Color,Size):
+  ) else if[Id == 204] (Kernel.graphics.text(X,Y,"Internet",Color,Size):) else if[Id == 205] (
+   Kernel.graphics.text(X,Y,"Productivity",Color,Size):
+  ) else if[Id == 206] (Kernel.graphics.text(X,Y,"Photos",Color,Size):) else if[Id == 207] (
+   Kernel.graphics.text(X,Y,"Utilities",Color,Size):
+  ) else if[Id == 193] (Kernel.graphics.text(X,Y,"View all",Color,Size):) else if[Id == 194] (
+   Kernel.graphics.text(X,Y,"< Previous",Color,Size):
+  ) else if[Id == 195] (Kernel.graphics.text(X,Y,"Next >",Color,Size):) else if[Id == 196] (
+   Kernel.graphics.text(X,Y,"< Start",Color,Size):
+  ) else if[Id == 8] (Kernel.graphics.text(X,Y,"Installed apps",Color,Size):) else (Kernel.graphics.text(X,Y,"Sign out",Color,Size):)
+ )
+ silent brain Button[u8 Id, usize X, usize Y, usize W, u8 Focus] (
+  status Active = Function.call(Taskbar:Chrome:Register [Id,X,Y,W,28,Focus]):
+  u32 Fill = 0x304b3e:
+  if[Active] (Fill = 0x4c7058:) else()
+  Function.call(Taskbar:Chrome:Round [X,Y,W,28,Fill]):
+  Function.call(Taskbar:Chrome:Caption [Id,X + 10,Y + 6,Light,14]):
+ )
+ silent brain GridItem[u8 Item, usize Slot, usize Top, usize Cols, usize Pitch, usize RowH, u8 Focus] (
+  usize X = PanelX + 20 + Slot % Cols * Pitch:
+  usize Y = Top + Slot / Cols * RowH:
+  status Active = Function.call(Taskbar:Chrome:Register [Item,X,Y,Pitch - 3,RowH - 2,Focus]):
+  Function.call(Launcher:Apps:Tile [Item,X,Y,Pitch - 3,RowH - 2,Active]):
+ )
+ noticed brain Menu[u8 Focus, u8 State] (
+  StatusOpen = dead:
+  Function.call(Desktop:Shell:HideCursor []):
+  if[Controls == 0] (
+   usize P = Function.call(Memory:Dma:Allocate [2528,8]):
+   if[P != 0] (Controls = Function.call(Memory:Dma:Virtual [P]):) else()
+  ) else()
+  Stops = 0:
+  PanelW = Function.call(Compositor:Canvas:PrimaryWidth []) - 24:
+  PanelH = Function.call(Compositor:Canvas:PrimaryHeight []) - 72:
+  if[PanelW > 866] (PanelW = 866:) else()
+  if[PanelH > 530] (PanelH = 530:) else()
+  if[Function.call(AppList:List:IsOpen [])] (PanelW = 492: PanelH = Function.call(Taskbar:Chrome:MenuHeight []):) else()
+  PanelX = (Function.call(Compositor:Canvas:PrimaryWidth []) - PanelW) / 2:
+  PanelY = Function.call(Compositor:Canvas:PrimaryHeight []) - 60 - PanelH:
+  usize L = PanelX: usize T = PanelY:
+  Function.call(Taskbar:Chrome:Panel [L,T,PanelW,PanelH,Border]):
+  Function.call(Taskbar:Chrome:Panel [L + 1,T + 1,PanelW - 2,PanelH - 2,Surface]):
+  if[Function.call(AppList:List:IsOpen [])] (
+   Function.call(AppList:List:Draw [L,T,T + PanelH - 59,Accent]):
+   Function.call(Taskbar:Chrome:Bar [State,alive]): feed:
+  ) else()
+  usize Total = usize(Function.call(Launcher:Apps:Count [])):
+  usize Pins = usize(Function.call(Launcher:Apps:PinCount [])):
+  usize Cols = (PanelW - 40) / 86:
+  if[Cols < 1] (Cols = 1:) else if[Cols > 9] (Cols = 9:) else()
+  usize Pitch = (PanelW - 40) / Cols:
+  usize Footer = T + PanelH - 44:
+  Kernel.graphics.rectangle(L + 14,Footer,PanelW - 28,1,Border):
+  Kernel.graphics.text(L + 24,Footer + 14,"Guest",Muted,15):
+  usize I = 0:
+  if[View == 0] (
+   Kernel.graphics.text(L + 22,T + 12,"Start",Light,25):
+   Kernel.graphics.text(L + 22,T + 51,"System apps",Muted,15):
+   usize CoreRows = (6 + Cols - 1) / Cols:
+   usize CatCols = (PanelW - 40) / 116:
+   if[CatCols < 1] (CatCols = 1:) else()
+   usize Categories = 0:
+   if[Controls == 0] (feed:) else()
+   Kernel.memory.write64(Controls + 2520,0):
+   loop (
+    if[I >= Total] (loop.end:) else()
+    u8 Cat = Function.call(Launcher:Apps:Category [Function.call(Launcher:Apps:Item [u8(I)])]):
+    if[Cat < 8 and Kernel.memory.read8(Controls + 2520 + usize(Cat)) == 0] (
+     Kernel.memory.write8(Controls + 2520 + usize(Cat),1): Categories = Categories + 1:
+    ) else()
+    I = I + 1:
+   )
+   usize CatRows = (Categories + CatCols - 1) / CatCols:
+   usize CatTop = Footer - 8 - CatRows * 32:
+   usize RowH = (CatTop - T - 124) / (CoreRows + 3):
+   if[RowH > 65] (RowH = 65:) else if[RowH < 48] (RowH = 48:) else()
+   I = 0:
+   loop (
+    if[I >= 6] (loop.end:) else()
+    Function.call(Taskbar:Chrome:GridItem [Function.call(Launcher:Apps:Item [u8(I)]),I,T + 71,Cols,Pitch,RowH,Focus]):
+    I = I + 1:
+   )
+   usize PinTitle = T + 77 + CoreRows * RowH:
+   Kernel.graphics.text(L + 22,PinTitle + 4,"Your pins",Muted,15):
+   usize PinTop = PinTitle + 31:
+   usize Visible = Cols * 3:
+   // At small modes leave room for the category controls and offer View all sooner.
+   usize Fit = (CatTop - 24 - PinTop) / RowH * Cols:
+   if[Visible > Fit] (Visible = Fit:) else()
+   I = 0:
+   loop (
+    if[I >= Pins or I >= Visible] (loop.end:) else()
+    Function.call(Taskbar:Chrome:GridItem [Function.call(Launcher:Apps:Pin [u8(I)]),I,PinTop,Cols,Pitch,RowH,Focus]):
+    I = I + 1:
+   )
+   if[Pins == 0] (Kernel.graphics.text(L + 24,PinTop + 5,"Pin apps from Installed apps.",Muted,14):) else()
+   if[Pins > Visible] (Function.call(Taskbar:Chrome:Button [193,L + PanelW - 102,PinTitle - 2,80,Focus]):) else()
+   Kernel.graphics.text(L + 22,CatTop - 22,"Categories",Muted,15):
+   usize Cat = 1: usize Slot = 0:
+   loop (
+    if[Cat > 8] (loop.end:) else()
+    u8 Id = u8(Cat % 8):
+    if[Kernel.memory.read8(Controls + 2520 + usize(Id)) != 0] (
+     usize CW = (PanelW - 40) / CatCols:
+     Function.call(Taskbar:Chrome:Button [200 + Id,L + 20 + Slot % CatCols * CW,CatTop + Slot / CatCols * 32,CW - 5,Focus]):
+     Slot = Slot + 1:
+    ) else()
+    Cat = Cat + 1:
+   )
+   Function.call(Taskbar:Chrome:Button [8,L + PanelW - 144,T + 13,122,Focus]):
+  ) else (
+   if[View == 193] (Kernel.graphics.text(L + 22,T + 14,"Your pins",Light,24):) else (
+    Function.call(Taskbar:Chrome:Caption [View,L + 22,T + 14,Light,24]):
+   )
+   PageSize = (Footer - T - 55) / 62 * Cols:
+   if[PageSize < 1] (PageSize = 1:) else()
+   usize Seen = 0:
+   usize Max = Total:
+   if[View == 193] (Max = Pins:) else()
+   loop (
+    if[I >= Max] (loop.end:) else()
+    u8 Item = Function.call(Launcher:Apps:Item [u8(I)]):
+    if[View == 193] (Item = Function.call(Launcher:Apps:Pin [u8(I)]):) else()
+    if[View == 193 or Function.call(Launcher:Apps:Category [Item]) == View - 200] (
+     if[Seen >= Page * PageSize and Seen < (Page + 1) * PageSize] (
+      Function.call(Taskbar:Chrome:GridItem [Item,Seen - Page * PageSize,T + 56,Cols,Pitch,62,Focus]):
+     ) else()
+     Seen = Seen + 1:
+    ) else()
+    I = I + 1:
+   )
+   if[Page > 0] (Function.call(Taskbar:Chrome:Button [194,L + PanelW - 270,Footer + 8,92,Focus]):) else()
+   if[(Page + 1) * PageSize < Seen] (Function.call(Taskbar:Chrome:Button [195,L + PanelW - 173,Footer + 8,66,Focus]):) else()
+   Function.call(Taskbar:Chrome:Button [196,L + PanelW - 102,T + 13,80,Focus]):
+  )
+  Function.call(Taskbar:Chrome:Button [4,L + PanelW - 98,Footer + 8,78,Focus]):
+  Function.call(Taskbar:Chrome:Bar [State,alive]):
+ )
+)

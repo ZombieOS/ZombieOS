@@ -1,0 +1,1155 @@
+zsharp = type.script
+
+// Framebuffer shell. Static views repaint on entry or selection changes.
+noticed room Shell[] (
+ u32 Ground = 0x18221c:
+ u32 Panel = 0x242f28:
+ u32 Edge = 0x46554a:
+ u32 Text = 0xedf8e9:
+ u32 Muted = 0xa2b7a6:
+ u32 Lime = 0xa9fa69:
+ usize X:
+ usize Y:
+ usize Width:
+ usize Height:
+ usize Nav:
+ u32 FirstFile:
+ u32 FileRows:
+ u32 SelectedFile:
+ status PreviewOpen:
+ status ReadFailed:
+ u8 FileAction:
+ usize CursorBuffer:
+ usize CursorWidth = 20:
+ usize CursorHeight = 28:
+ usize CursorX:
+ usize CursorY:
+ status CursorVisible:
+ u8 DevicePage:
+ u32 DeviceFirst:
+ u32 BluetoothFocus = 0:
+ u32 DeviceRows:
+ status ScanStarted:
+ status ScanAttempted:
+ status QueuedScan:
+ status ForgetWriteFailed:
+
+ noticed brain Bounds[usize Left, usize Top, usize Wide, usize Tall] (
+  X = Left: Y = Top: Width = Wide: Height = Tall:
+  Nav = 0:
+  if[Width >= 800] (Nav = 156:) else()
+  FileRows = u32((Height - 170) / 32):
+ )
+ noticed usize WindowX[] (feed(X):)
+ noticed usize WindowY[] (feed(Y):)
+ noticed usize WindowWidth[] (feed(Width):)
+ noticed usize WindowHeight[] (feed(Height):)
+
+ noticed brain ApplyTheme[u32 Accent] (
+  Lime = Accent:
+  Function.call(Taskbar:Chrome:SetAccent [Accent]):
+ )
+
+ // A tailless arrowhead. Each row starts at the left edge; below the right
+ // wing the silhouette tapers back to the left. The tip is the hit hotspot.
+ silent brain CursorPixels[status Save] (
+  Function.call(Compositor:Canvas:Damage [CursorX, CursorY, CursorWidth, CursorHeight]):
+  usize Framebuffer = Kernel.boot.framebufferAddress():
+  usize Pitch = Kernel.boot.framebufferPitch():
+  usize Available = Kernel.boot.framebufferWidth() - CursorX:
+  usize Rows = Kernel.boot.framebufferHeight() - CursorY:
+  usize Row = 0:
+  loop (
+   if[Row >= CursorHeight or Row >= Rows] (loop.end:) else()
+   usize Span = Row + 1:
+   if[Row >= CursorWidth] (Span = CursorHeight - Row:) else()
+   usize Pixels = Span:
+   if[Pixels > Available] (Pixels = Available:) else()
+   usize Video = Framebuffer + (CursorY + Row) * Pitch + CursorX * 4:
+   usize Under = CursorBuffer + Row * CursorWidth * 4:
+   usize Col = 0:
+   loop (
+    if[Col >= Pixels] (loop.end:) else()
+    if[Save] (
+     Kernel.memory.write32(Under + Col * 4, Kernel.memory.read32(Video + Col * 4)):
+    ) else (
+     Kernel.memory.write32(Video + Col * 4, Kernel.memory.read32(Under + Col * 4)):
+    )
+    Col = Col + 1:
+   )
+   if[Save] (
+    Kernel.graphics.rectangle(CursorX, CursorY + Row, Pixels, 1, 0x101814):
+    if[Span > 2 and Pixels > 1] (
+     usize Interior = Span - 2:
+     if[Row + 1 == CursorWidth] (Interior = CursorHeight - CursorWidth - 1:) else()
+     if[Interior >= Pixels] (Interior = Pixels - 1:) else()
+     Kernel.graphics.rectangle(CursorX + 1, CursorY + Row, Interior, 1, 0xf9fcfa):
+    ) else()
+   ) else()
+   Row = Row + 1:
+  )
+ )
+
+ noticed brain HideCursor[] (
+  if[CursorVisible] (Function.call(Desktop:Shell:CursorPixels [dead]): CursorVisible = dead:) else()
+ )
+
+ noticed brain Cursor[usize AtX, usize AtY] (
+  if[CursorVisible and AtX == CursorX and AtY == CursorY] (feed:) else()
+  Function.call(Desktop:Shell:HideCursor []):
+  if[AtX >= Kernel.boot.framebufferWidth() or AtY >= Kernel.boot.framebufferHeight()] (feed:) else()
+  if[CursorBuffer == 0] (
+   usize Phys = Function.call(Memory:Dma:Allocate [CursorWidth * CursorHeight * 4, 4]):
+   if[Phys == 0] (feed:) else()
+   CursorBuffer = Function.call(Memory:Dma:Virtual [Phys]):
+  ) else()
+  CursorX = AtX:
+  CursorY = AtY:
+  Function.call(Desktop:Shell:CursorPixels [alive]):
+  CursorVisible = alive:
+ )
+
+ noticed usize Rows[] (
+  usize Rows = (Function.call(Compositor:Canvas:PrimaryHeight []) - 106) / 92:
+  if[Rows == 0] (feed(1):) else()
+  feed(Rows):
+ )
+ noticed usize ShortcutPage[] (
+  usize Cols = (Function.call(Compositor:Canvas:PrimaryWidth []) - 14) / 104:
+  if[Cols == 0] (Cols = 1:) else()
+  feed(Cols * Function.call(Desktop:Shell:Rows [])):
+ )
+ usize FirstShortcut = 0:
+ noticed u8 HitCard[usize AtX, usize AtY] (
+  usize Total = usize(Function.call(Launcher:Apps:Count [])):
+  usize Capacity = Function.call(Desktop:Shell:ShortcutPage []):
+  usize Bottom = Function.call(Compositor:Canvas:PrimaryHeight []) - 54:
+  if[Total > Capacity and AtX >= 14 and AtX < 182 and AtY >= Bottom - 29 and AtY < Bottom] (
+   if[AtX < 94 and FirstShortcut > 0] (feed(194):) else if[AtX >= 101 and FirstShortcut + Capacity < Total] (feed(195):) else()
+  ) else()
+  if[AtX < 14 or AtY < 28] (feed(255):) else()
+  usize Col = (AtX - 14) / 104:
+  usize Row = (AtY - 28) / 92:
+  usize Rows = Function.call(Desktop:Shell:Rows []):
+  usize Slot = Col * Rows + Row:
+  if[Row >= Rows or Slot >= Capacity or (AtY - 28) % 92 >= 76 or (AtX - 14) % 104 >= 96 or FirstShortcut + Slot >= Total] (feed(255):) else()
+  feed(Function.call(Launcher:Apps:Item [u8(FirstShortcut + Slot)])):
+ )
+ silent brain Shortcuts[u8 Selected] (
+  usize Total = usize(Function.call(Launcher:Apps:Count [])):
+  usize Rows = Function.call(Desktop:Shell:Rows []):
+  usize Capacity = Function.call(Desktop:Shell:ShortcutPage []):
+  if[usize(Selected) >= Total] (Selected = 0:) else()
+  FirstShortcut = usize(Selected) / Capacity * Capacity:
+  usize Slot = 0:
+  loop (
+   if[Slot >= Capacity or Slot + FirstShortcut >= Total] (loop.end:) else()
+   u8 Index = u8(Slot + FirstShortcut):
+   Function.call(Launcher:Apps:Tile [Function.call(Launcher:Apps:Item [Index]),14 + Slot / Rows * 104,28 + Slot % Rows * 92,96,76,Index == Selected]):
+   Slot = Slot + 1:
+  )
+  if[Total > Capacity] (
+   usize Bottom = Function.call(Compositor:Canvas:PrimaryHeight []) - 83:
+   if[FirstShortcut > 0] (
+    Function.call(Taskbar:Chrome:Round [14,Bottom,80,29,0x324a3f]):
+    Kernel.graphics.text(25,Bottom + 7,"< Previous",Text,13):
+   ) else()
+   if[FirstShortcut + Capacity < Total] (
+    Function.call(Taskbar:Chrome:Round [101,Bottom,80,29,0x324a3f]):
+    Kernel.graphics.text(119,Bottom + 7,"Next >",Text,13):
+   ) else()
+  ) else()
+ )
+ noticed brain Selection[u8 Selected] (
+  Function.call(Desktop:Shell:HideCursor []):
+  Function.call(Appearance:Backdrop:Draw []):
+  Function.call(Desktop:Shell:Shortcuts [Selected]):
+ )
+
+ silent brain WindowControls[usize Right, usize Top] (
+  Kernel.graphics.rectangle(Right - 120, Top + 19, 10, 1, Text):
+  if[Function.call(Windows:Stack:Maxed [Function.call(Main:Kernel:Painting [])])] (
+   Kernel.graphics.rectangle(Right - 71, Top + 13, 9, 2, Text):
+   Kernel.graphics.rectangle(Right - 64, Top + 14, 2, 7, Text):
+  ) else()
+  Kernel.graphics.rectangle(Right - 74, Top + 16, 10, 9, Text):
+  Kernel.graphics.rectangle(Right - 73, Top + 17, 8, 7, Panel):
+  usize I = 0:
+  loop (
+   if[I == 10] (loop.end:) else()
+   Kernel.graphics.rectangle(Right - 28 + I, Top + 14 + I, 1, 1, Text):
+   Kernel.graphics.rectangle(Right - 19 - I, Top + 14 + I, 1, 1, Text):
+   I = I + 1:
+  )
+ )
+
+ noticed brain BeginClient[] (
+  Function.call(Compositor:Canvas:Full []):
+  Function.call(Desktop:Shell:HideCursor []):
+  Function.call(Compositor:Canvas:Clip [X,Y,Width,Height]):
+ )
+
+ noticed brain Frame[u8 View] (
+  Function.call(Taskbar:Chrome:Round [X, Y, Width, Height, Edge]):
+  Function.call(Taskbar:Chrome:Round [X + 1, Y + 1, Width - 2, Height - 2, Panel]):
+  if[View == 5 or View == 6] (
+   Kernel.graphics.rectangle(X + 1, Y + 38, Width - 2, Height - 72, Ground):
+   Kernel.graphics.rectangle(X + 1, Y + Height - 34, Width - 2, 1, Edge):
+  ) else (Kernel.graphics.rectangle(X + 1, Y + 38, Width - 2, Height - 39, Ground):)
+  Kernel.graphics.rectangle(X + 1, Y + 37, Width - 2, 1, Edge):
+  if[View == 7] (
+   Function.call(Taskbar:Chrome:Icon [Function.call(Windows:Stack:Icon [Function.call(Main:Kernel:Painting [])]), X + 12, Y + 4]):
+   Function.call(Apps:Runtime:DrawTitle []):
+  ) else if[View == 8] (
+   Function.call(Taskbar:Chrome:Icon [10, X + 12, Y + 4]):
+   Kernel.graphics.text(X + 52, Y + 10, "Task Manager", Text, 15):
+  ) else if[View == 10] (
+   Function.call(Taskbar:Chrome:Icon [View + 2, X + 12, Y + 4]):
+   Kernel.graphics.text(X + 52,Y + 10,"CameraOS",Text,15):
+  ) else if[View == 5] (
+   Function.call(Taskbar:Chrome:Icon [1, X + 12, Y + 4]):
+   Kernel.graphics.text(X + 52, Y + 10, "SettingsOS", Text, 15):
+  ) else if[View == 6] (
+   Function.call(Taskbar:Chrome:Icon [2, X + 12, Y + 4]):
+   Kernel.graphics.text(X + 52, Y + 10, "FileOS", Text, 15):
+  ) else (
+   Function.call(Taskbar:Chrome:Icon [0, X + 12, Y + 4]):
+   Kernel.graphics.text(X + 52, Y + 10, "Ball Drop", Text, 15):
+  )
+  Function.call(Desktop:Shell:WindowControls [X + Width, Y]):
+ )
+
+ // Read firmware and USB product strings within their row. A long name never
+ // paints through the type or the neighboring hub name.
+ noticed usize Product[usize Source, usize Left, usize Top, usize Right, u32 Color, u32 Size] (
+  if[Source == 0] (feed(Left):) else()
+  usize Index = 0:
+  loop (
+   if[Index >= 126] (loop.end:) else()
+   u8 Ch = Kernel.memory.read8(Source + Index):
+   if[Ch == 0] (loop.end:) else()
+   u32 Step = Function.call(Font:Ui:Glyph [Ch,Left,Top,Color,Size,Right]):
+   if[Step == 0] (loop.end:) else()
+   Left = Left + usize(Step): Index = Index + 1:
+  )
+  feed(Left):
+ )
+
+ silent brain HexId[u32 Value, usize Left, usize Top] (
+  u32 N = 0:
+  loop (
+   if[N == 8] (loop.end:) else()
+   if[N == 4] (Kernel.graphics.text(Left,Top,":",Text,15): Left = Left + 6:) else()
+   u8 Ch = u8(Kernel.bits.and(Kernel.bits.shiftRight(Value,usize(28 - N * 4)),15)):
+   if[Ch > 9] (Ch = Ch + 55:) else (Ch = Ch + 48:)
+   Left = Left + usize(Function.call(Font:Ui:Glyph [Ch,Left,Top,Text,15,Left + 24])):
+   N = N + 1:
+  )
+ )
+
+ silent brain UsbRole[u32 Role, usize Left, usize Top] (
+  if[Kernel.bits.and(Role,u32(128)) != 0] (Kernel.graphics.text(Left,Top,"USB network adapter",Muted,13):) else if[Kernel.bits.and(Role,u32(8)) != 0] (Kernel.graphics.text(Left,Top,"USB hub",Muted,13):) else if[Kernel.bits.and(Role,u32(16)) != 0] (
+   Kernel.graphics.text(Left,Top,"Bluetooth radio",Muted,13):
+  ) else if[Kernel.bits.and(Role,u32(320)) == 320] (Kernel.graphics.text(Left,Top,"Webcam and microphone",Muted,13):) else if[Kernel.bits.and(Role,u32(256)) != 0] (Kernel.graphics.text(Left,Top,"Webcam",Muted,13):) else if[Kernel.bits.and(Role,u32(96)) == 96] (Kernel.graphics.text(Left,Top,"Audio input and output",Muted,13):) else if[Kernel.bits.and(Role,u32(64)) != 0] (
+   Kernel.graphics.text(Left,Top,"Audio input",Muted,13):
+  ) else if[Kernel.bits.and(Role,u32(32)) != 0] (Kernel.graphics.text(Left,Top,"Audio output",Muted,13):) else if[Kernel.bits.and(Role,u32(4)) != 0] (
+   Kernel.graphics.text(Left,Top,"USB storage",Muted,13):
+  ) else if[Kernel.bits.and(Role,u32(3)) == 3] (Kernel.graphics.text(Left,Top,"Keyboard and mouse",Muted,13):) else if[Kernel.bits.and(Role,u32(1)) != 0] (
+   Kernel.graphics.text(Left,Top,"Keyboard",Muted,13):
+  ) else if[Kernel.bits.and(Role,u32(2)) != 0] (Kernel.graphics.text(Left,Top,"Mouse",Muted,13):) else (Kernel.graphics.text(Left,Top,"USB device",Muted,13):)
+ )
+
+ silent brain UsbRow[u32 Index, usize Left, usize Top, usize W] (
+  usize N = Function.call(Drivers.Usb:Devices:Inventory [Index,1]):
+  if[N != 0] (
+   usize End = Function.call(Desktop:Shell:Product [N,Left,Top,Left + W - 20,Text,15]):
+  ) else (
+   Kernel.graphics.text(Left,Top,"USB",Text,15):
+   Function.call(Desktop:Shell:HexId [u32(Function.call(Drivers.Usb:Devices:Inventory [Index,0])),Left + 34,Top]):
+  )
+  Function.call(Desktop:Shell:UsbRole [u32(Function.call(Drivers.Usb:Devices:Inventory [Index,3])),Left,Top + 19]):
+  usize Parent = Function.call(Drivers.Usb:Devices:Inventory [Index,2]):
+  if[Parent != 0] (
+   usize LinkX = Left + 167:
+   Kernel.graphics.text(LinkX,Top + 19,"connected via",Muted,13):
+   LinkX = LinkX + 96:
+   usize Hub = Function.call(Drivers.Usb:Devices:Inventory [u32(Parent - 1),1]):
+   if[Hub != 0] (
+    LinkX = Function.call(Desktop:Shell:Product [Hub,LinkX,Top + 19,Left + W - 78,Muted,13]):
+    Kernel.graphics.text(LinkX + 4,Top + 19,"(USB Hub)",Muted,13):
+   ) else (Kernel.graphics.text(LinkX,Top + 19,"USB Hub",Muted,13):)
+  ) else()
+ )
+
+ silent brain DisplayRow[u32 Index, usize Left, usize Top, usize W] (
+  usize Name = Function.call(Compositor:Canvas:Output [Index,4]):
+  if[Name != 0] (
+   usize End = Function.call(Desktop:Shell:Product [Name,Left,Top,Left + W - 130,Text,15]):
+  ) else (
+   Kernel.graphics.text(Left,Top,"Display",Text,15):
+   Kernel.graphics.number(Left + 58,Top,u64(Index + 1),Text,15):
+  )
+  if[Index == 0] (Kernel.graphics.text(Left + W - 104,Top,"Primary",Lime,13):) else (Kernel.graphics.text(Left + W - 104,Top,"Extended",Lime,13):)
+  Kernel.graphics.number(Left,Top + 19,u64(Function.call(Compositor:Canvas:Output [Index,1])),Muted,13):
+  Kernel.graphics.text(Left + 39,Top + 19,"x",Muted,13):
+  Kernel.graphics.number(Left + 52,Top + 19,u64(Function.call(Compositor:Canvas:Output [Index,2])),Muted,13):
+  if[Function.call(Compositor:Canvas:Output [Index,11]) != 0] (Kernel.graphics.text(Left + W - 104,Top + 19,"Drawing",Muted,13):) else()
+  usize InputType = Function.call(Compositor:Canvas:Output [Index,6]):
+  if[InputType == 2 or InputType == 3] (Kernel.graphics.text(Left + 120,Top + 19,"HDMI input",Muted,13):) else if[InputType == 5] (
+   Kernel.graphics.text(Left + 120,Top + 19,"DisplayPort input",Muted,13):
+  ) else if[InputType == 1] (Kernel.graphics.text(Left + 120,Top + 19,"DVI input",Muted,13):) else()
+ )
+
+ silent brain BluetoothRow[u32 Index, usize Left, usize Top, usize W] (
+  status Known = Function.call(Drivers.BlueLink:Peer:Known [Index]):
+  status Active = Function.call(Drivers.BlueLink:Peer:Active []):
+  usize Limit = Left + W - 20:
+  if[Known and not Active] (Limit = Limit - 82:) else()
+  usize Name = Function.call(Drivers.Bluetooth:Radio:ResultName [Index]):
+  usize Xpos = Left:
+  if[Name != 0] (Xpos = Function.call(Desktop:Shell:Product [Name,Left,Top,Limit,Text,15]):) else()
+  if[Xpos == Left] (
+   u32 I = 0:
+   loop (
+    if[I == 6] (loop.end:) else()
+    u8 B = Function.call(Drivers.Bluetooth:Radio:Address [Index,I]):
+    u32 N = 0:
+    loop (
+     u8 Ch = u8(B / 16):
+     if[N == 1] (Ch = u8(B % 16):) else()
+     if[Ch > 9] (Ch = Ch + 55:) else (Ch = Ch + 48:)
+     Xpos = Xpos + usize(Function.call(Font:Ui:Glyph [Ch,Xpos,Top,Text,15,Left + W])):
+     if[N == 1] (loop.end:) else()
+     N = N + 1:
+    )
+    if[I < 5] (Xpos = Xpos + usize(Function.call(Font:Ui:Glyph [58,Xpos,Top,Text,15,Left + W])):) else()
+    I = I + 1:
+   )
+  ) else()
+  u32 Class = Function.call(Drivers.Bluetooth:Radio:DeviceClass [Index]):
+  u32 Major = Class / 256 % 32: u32 Peripheral = Class / 64 % 4:
+  if[Active and Index == Function.call(Drivers.BlueLink:Peer:Selected []) and Function.call(Drivers.BlueLink:Peer:State []) == 5] (
+   Kernel.graphics.text(Left,Top + 19,"Connected",Lime,13): Left = Left + 82:
+  ) else if[Known] (
+   if[Function.call(Drivers.BlueLink:Peer:Saved [Index])] (
+    Kernel.graphics.text(Left,Top + 19,"Paired",Muted,13): Left = Left + 63:
+   ) else (
+    Kernel.graphics.text(Left,Top + 19,"Paired this boot",Muted,13): Left = Left + 111:
+   )
+   if[not Active and not Function.call(Drivers.Bluetooth:Radio:Scanning [])] (
+    Function.call(Taskbar:Chrome:Round [Limit + 7,Top + 3,69,25,0x304237]):
+    Kernel.graphics.text(Limit + 19,Top + 8,"Forget",Text,13):
+   ) else()
+  ) else()
+  u32 Audio = Function.call(Drivers.Bluetooth:Radio:AudioKind [Index]):
+  if[not Function.call(Drivers.Bluetooth:Radio:Classic [Index])] (
+   if[Audio != 0] (Kernel.graphics.text(Left,Top + 19,"Bluetooth LE audio device",Muted,13):) else (
+    Kernel.graphics.text(Left,Top + 19,"Bluetooth LE device",Muted,13):)
+  ) else if[Audio == 1] (Kernel.graphics.text(Left,Top + 19,"Headphones",Muted,13):) else if[Audio == 2] (
+   Kernel.graphics.text(Left,Top + 19,"Headset",Muted,13):
+  ) else if[Audio == 3] (Kernel.graphics.text(Left,Top + 19,"Speaker",Muted,13):) else if[Audio == 4 or Major == 4] (
+   Kernel.graphics.text(Left,Top + 19,"Audio and media",Muted,13):
+  ) else if[Major == 5 and Peripheral == 1] (
+   Kernel.graphics.text(Left,Top + 19,"Keyboard",Muted,13):
+  ) else if[Major == 5 and Peripheral == 2] (Kernel.graphics.text(Left,Top + 19,"Pointing device",Muted,13):) else if[Major == 5 and Peripheral == 3] (
+   Kernel.graphics.text(Left,Top + 19,"Keyboard and pointing device",Muted,13):
+  ) else if[Major == 2] (Kernel.graphics.text(Left,Top + 19,"Phone",Muted,13):) else if[Major == 1] (
+   Kernel.graphics.text(Left,Top + 19,"Computer",Muted,13):
+  ) else (Kernel.graphics.text(Left,Top + 19,"Bluetooth device",Muted,13):)
+ )
+
+ silent brain BluetoothScan[] (
+  if[QueuedScan or not Function.call(Drivers.Usb:Devices:BluetoothResponding []) or Function.call(Drivers.Bluetooth:Radio:Scanning [])] (feed:) else()
+  if[Function.call(Drivers.BlueLink:Peer:Active [])] (
+   QueuedScan = Function.call(Drivers.BlueLink:Peer:CancelAuto []):
+   if[QueuedScan] (Function.call(Desktop:Shell:Devices []):) else()
+   feed:
+  ) else()
+  ScanStarted = Function.call(Drivers.Bluetooth:Radio:Discover []):
+  ScanAttempted = alive:
+  ForgetWriteFailed = dead:
+  DeviceFirst = 0: BluetoothFocus = 0:
+  Function.call(Desktop:Shell:Devices []):
+ )
+ noticed brain PollScanRequest[] (
+  if[not QueuedScan] (feed:) else()
+  if[not Function.call(Drivers.Usb:Devices:BluetoothResponding []) or Function.call(Drivers.BlueLink:Peer:State []) == 5] (QueuedScan = dead: feed:) else()
+  if[Function.call(Drivers.BlueLink:Peer:Active [])] (feed:) else()
+  QueuedScan = dead: ScanAttempted = alive: ForgetWriteFailed = dead:
+  BluetoothFocus = 0:
+  if[DevicePage == 3] (DeviceFirst = 0:) else()
+  ScanStarted = Function.call(Drivers.Bluetooth:Radio:Discover []):
+ )
+ noticed brain ScanRadio[] (
+  if[DevicePage == 5] (
+   if[Function.call(WifiSettings:Networks:Scan [])] (Function.call(Desktop:Shell:Devices []):) else()
+  ) else if[DevicePage == 3] (Function.call(Desktop:Shell:BluetoothScan []):) else()
+ )
+
+ noticed brain PairAction[] (
+  if[DevicePage == 6] (Function.call(Desktop:Shell:OpenStorageFolder []): feed:) else()
+  if[DevicePage == 5] (
+   if[Function.call(WifiSettings:Networks:Select [])] (Function.call(Desktop:Shell:Devices []):) else()
+   feed:
+  ) else()
+  if[DevicePage != 3] (feed:) else()
+  ForgetWriteFailed = dead:
+  u32 State = Function.call(Drivers.BlueLink:Peer:State []):
+  if[State == 1 or State == 2 or State == 4 or State == 5] (Function.call(Drivers.BlueLink:Peer:Close []):) else if[State == 0 or State == 7] (
+   if[BluetoothFocus < Function.call(Drivers.Bluetooth:Radio:Found []) and Function.call(Drivers.Bluetooth:Radio:Classic [BluetoothFocus])] (
+    Function.call(Drivers.Bluetooth:Radio:Connect [BluetoothFocus]):
+   ) else()
+  ) else()
+ )
+ noticed brain PairConfirm[status Allow] (
+  if[DevicePage == 3] (Function.call(Drivers.BlueLink:Peer:Confirm [Allow]):) else()
+ )
+ noticed brain ForgetPeer[] (
+  if[DevicePage == 3 and not Function.call(Drivers.Bluetooth:Radio:Scanning []) and not Function.call(Drivers.BlueLink:Peer:Active []) and Function.call(Drivers.BlueLink:Peer:Known [BluetoothFocus])] (
+   ForgetWriteFailed = not Function.call(Drivers.BlueLink:Peer:Forget [BluetoothFocus]):
+   Function.call(Desktop:Shell:Devices []):
+  ) else()
+ )
+ silent brain PasskeyDigits[usize DigitX, usize Top] (
+  u32 Number = Function.call(Drivers.BlueLink:Peer:Passkey []): u32 Divisor = 100000:
+  loop (
+   if[Divisor == 0] (feed:) else()
+   DigitX = DigitX + usize(Function.call(Font:Ui:Glyph [u8(48 + Number / Divisor % 10),DigitX,Top,Lime,16,X + Width])):
+   Divisor = Divisor / 10:
+  )
+ )
+ silent brain PairFooter[usize Left, usize Top] (
+  u32 State = Function.call(Drivers.BlueLink:Peer:State []):
+  if[ForgetWriteFailed and (State == 0 or State == 7)] (
+   Kernel.graphics.text(Left,Top,"Forgotten for this session. Could not update the saved pairing.",Text,14): feed:
+  ) else()
+  if[State == 3] (
+   if[Function.call(Drivers.BlueLink:Peer:Compare [])] (
+    Kernel.graphics.text(Left,Top,"Match this code on both devices",Text,14):
+    Function.call(Desktop:Shell:PasskeyDigits [Left + 226,Top]):
+   ) else (Kernel.graphics.text(Left,Top,"Allow pairing with the selected device?",Text,14):)
+   Function.call(Taskbar:Chrome:Round [X + Width - 203,Top - 5,87,26,0x355242]):
+   Kernel.graphics.text(X + Width - 192,Top,"Allow (C)",Text,14):
+   Function.call(Taskbar:Chrome:Round [X + Width - 108,Top - 5,88,26,Panel]):
+   Kernel.graphics.text(X + Width - 98,Top,"Deny (N)",Text,14):
+  ) else if[State == 5] (
+   u32 Media = Function.call(Drivers.BtAcl:Media:State []):
+   if[Function.call(Drivers.BlueLink:Peer:HidKind []) != 0] (
+    u32 Ready = Function.call(Drivers.BtAcl:Media:HidReady []):
+    if[Ready == 1] (Kernel.graphics.text(Left,Top,"Keyboard ready",Text,14):) else if[Ready == 2] (
+     Kernel.graphics.text(Left,Top,"Pointer ready",Text,14):
+    ) else if[Ready == 3] (Kernel.graphics.text(Left,Top,"Keyboard and pointer ready",Text,14):) else if[Media == 1] (
+     Kernel.graphics.text(Left,Top,"Setting up input...",Text,14):
+    ) else (Kernel.graphics.text(Left,Top,"Connected / input unavailable",Text,14):)
+   ) else if[Media == 2] (
+    Kernel.graphics.text(Left,Top,"Stereo output ready",Text,14):
+    Function.call(Taskbar:Chrome:Round [X + Width - 338,Top - 5,146,26,0x355242]):
+    Kernel.graphics.text(X + Width - 326,Top,"Test headphones (T)",Text,14):
+   ) else if[Media == 1] (Kernel.graphics.text(Left,Top,"Setting up stereo output...",Text,14):) else (
+    Kernel.graphics.text(Left,Top,"Connected / stereo output unavailable",Text,14):
+   )
+   Function.call(Taskbar:Chrome:Round [X + Width - 180,Top - 5,160,26,Panel]):
+   Kernel.graphics.text(X + Width - 166,Top,"Disconnect (Enter)",Text,14):
+  ) else if[State == 6] (Kernel.graphics.text(Left,Top,"Disconnecting...",Muted,14):) else if[State == 1 or State == 2 or State == 4] (
+   if[Function.call(Drivers.BlueLink:Peer:TypingPasskey [])] (
+    Function.call(Desktop:Shell:PasskeyDigits [Left,Top]):
+    Kernel.graphics.text(Left + 65,Top,"Type on the Bluetooth keyboard and press Enter",Text,14):
+   ) else if[Function.call(Drivers.BlueLink:Peer:Reconnecting [])] (Kernel.graphics.text(Left,Top,"Reconnecting to a paired device...",Text,14):) else if[State == 1] (Kernel.graphics.text(Left,Top,"Connecting to the selected device...",Text,14):) else (
+    Kernel.graphics.text(Left,Top,"Securing the connection...",Text,14):
+   )
+   Function.call(Taskbar:Chrome:Round [X + Width - 180,Top - 5,160,26,Panel]):
+   Kernel.graphics.text(X + Width - 164,Top,"Cancel (Enter)",Text,14):
+  ) else if[State == 7] (
+   u32 Why = Function.call(Drivers.BlueLink:Peer:Reason []):
+   if[Why == 24] (Kernel.graphics.text(Left,Top,"Pairing declined. Select a device to retry.",Muted,14):) else if[Why == 37] (
+    Kernel.graphics.text(Left,Top,"The device could not establish suitable link encryption.",Muted,14):
+   ) else if[Why == 9 or Why == 13 or Why == 56 or Why == 58] (
+    Kernel.graphics.text(Left,Top,"Device is busy or has reached its connection limit.",Muted,14):
+   ) else if[Why == 6 and Function.call(Drivers.BlueLink:Peer:Known [BluetoothFocus])] (
+    Kernel.graphics.text(Left,Top,"Pairing key rejected. Forget the device and pair again.",Muted,14):
+   ) else if[Why == 4 or Why == 8 or Why == 256] (
+    Kernel.graphics.text(Left,Top,"Device did not respond. Check that it is available.",Muted,14):
+   ) else (
+    Kernel.graphics.text(Left,Top,"Connection failed",Text,14):
+    Kernel.graphics.number(Left + 122,Top,u64(Why),Muted,14):
+    Kernel.graphics.text(Left + 170,Top,"Select a device to retry",Muted,14):
+   )
+  ) else if[Function.call(Drivers.Bluetooth:Radio:Found []) != 0 and not Function.call(Drivers.Bluetooth:Radio:Scanning [])] (
+   if[not Function.call(Drivers.Bluetooth:Radio:Classic [BluetoothFocus])] (
+    Kernel.graphics.text(Left,Top,"LE-only device. Audio pairing requires Bluetooth Classic.",Muted,14):
+   ) else if[Function.call(Drivers.BlueLink:Peer:Known [BluetoothFocus])] (
+    Kernel.graphics.text(Left,Top,"Enter to reconnect. Delete to forget this device.",Muted,14):
+   ) else (Kernel.graphics.text(Left,Top,"Click a device to pair, or use Up / Down and Enter",Muted,14):)
+  ) else()
+ )
+
+ silent brain BusRow[u32 Index, usize Left, usize Top, usize W] (
+  u64 Count = 0:
+  if[Index == 0] (
+   Kernel.graphics.text(Left,Top,"PCI functions",Text,15):
+   Count = u64(Function.call(Drivers.Pci:Bus:DeviceCount [])):
+  ) else if[Index == 1] (
+   Kernel.graphics.text(Left,Top,"USB controllers",Text,15):
+   Count = u64(Function.call(Drivers.Pci:Bus:UsbCount [])):
+  ) else if[Index == 2] (
+   Kernel.graphics.text(Left,Top,"xHCI controllers",Text,15):
+   Count = u64(Function.call(Drivers.Pci:Bus:XhciCount [])):
+  ) else if[Index == 3] (
+   Kernel.graphics.text(Left,Top,"Other network controllers",Text,15):
+   Count = u64(Function.call(Drivers.Pci:Bus:NetworkCount [])):
+  ) else if[Index == 4] (
+   Kernel.graphics.text(Left,Top,"USB root ports",Text,15):
+   Count = u64(Function.call(Drivers.Xhci:Host:PortCount [])):
+  ) else if[Index == 5] (
+   Kernel.graphics.text(Left,Top,"Connected root ports",Text,15):
+   Count = u64(Function.call(Drivers.Xhci:Host:ConnectedCount [])):
+  ) else if[Index == 6] (
+   Kernel.graphics.text(Left,Top,"Enumerated USB devices",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:DeviceCount [])):
+  ) else if[Index == 7] (
+   Kernel.graphics.text(Left,Top,"USB storage interfaces",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:StorageCount [])):
+  ) else if[Index == 8] (
+   Kernel.graphics.text(Left,Top,"Active USB keyboards",Text,15):
+   Count = u64(Function.call(Drivers.Hid:Keyboard:KeyboardReady [])):
+  ) else if[Index == 9] (
+   Kernel.graphics.text(Left,Top,"Active USB mice",Text,15):
+   Count = u64(Function.call(Drivers.Hid:Keyboard:MouseReady [])):
+  ) else if[Index == 10] (
+   Kernel.graphics.text(Left,Top,"USB Bluetooth controllers",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:BluetoothHciCount [])):
+  ) else if[Index == 11] (
+   Kernel.graphics.text(Left,Top,"USB audio control devices",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:AudioControlCount [])):
+  ) else if[Index == 12] (
+   Kernel.graphics.text(Left,Top,"USB audio inputs",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:AudioInputCount [])):
+  ) else if[Index == 13] (
+   Kernel.graphics.text(Left,Top,"USB audio outputs",Text,15):
+   Count = u64(Function.call(Drivers.Usb:Devices:AudioOutputCount [])):
+  ) else()
+  Kernel.graphics.number(Left + W - 58,Top,Count,Lime,15):
+ )
+
+ silent u32 HardwareCount[] (
+  if[DevicePage == 1] (feed(Function.call(Drivers.Usb:Devices:DeviceCount [])):) else()
+  if[DevicePage == 2] (feed(u32(Function.call(Compositor:Canvas:Output [0,0]))):) else()
+  if[DevicePage == 3] (feed(Function.call(Drivers.Bluetooth:Radio:Found [])):) else()
+  if[DevicePage == 4] (feed(14):) else()
+  feed(u32(Function.call(Taskbar:Chrome:StatusRows []))):
+ )
+
+ noticed brain Devices[] (
+  Function.call(Desktop:Shell:BeginClient []):
+  Function.call(Desktop:Shell:PaintDevices []):
+  Function.call(Compositor:Canvas:Full []):
+ )
+
+ silent usize TabPitch[] (
+  usize Pitch = (Width - 40) / 7:
+  if[Pitch > 108] (feed(108):) else()
+  feed(Pitch):
+ )
+ noticed status OnStorage[] (feed(DevicePage == 6):)
+ noticed brain OpenStorageFolder[] (
+  if[Function.call(StorageSettings:Drives:OpenFolder [])] (
+   FileAction = 0:
+   Function.call(Main:Kernel:ShowStorageFolder []):
+  ) else (Function.call(Desktop:Shell:Devices []):)
+ )
+ noticed status OnWifi[] (feed(DevicePage == 5):)
+ noticed brain ShowWifi[] (Function.call(Desktop:Shell:SelectTab [5]):)
+ silent brain PaintDevices[] (
+  Function.call(Desktop:Shell:Frame [5]):
+  usize Left = X + 20: usize W = Width - 40:
+  Kernel.graphics.rectangle(X + 1,Y + 38,Width - 2,50,Panel):
+  u8 Page = 0: usize LabelOffset = 12: u32 LabelSize = 15:
+  if[Function.call(Desktop:Shell:TabPitch []) < 87] (LabelOffset = 4: LabelSize = 13:) else()
+  loop (
+   if[Page > 6] (loop.end:) else()
+   usize TabX = Left + usize(Page) * Function.call(Desktop:Shell:TabPitch []):
+   if[Page == DevicePage] (
+    Function.call(Taskbar:Chrome:Round [TabX,Y + 48,Function.call(Desktop:Shell:TabPitch []) - 6,32,Ground]):
+    Kernel.graphics.rectangle(TabX + 12,Y + 77,23,2,Lime):
+   ) else()
+   if[Page == 0] (Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Overview",Text,LabelSize):) else if[Page == 1] (
+    Kernel.graphics.text(TabX + LabelOffset,Y + 55,"USB",Text,LabelSize):
+   ) else if[Page == 2] (Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Displays",Text,LabelSize):) else if[Page == 3] (
+    Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Bluetooth",Text,LabelSize):
+   ) else if[Page == 4] (Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Bus info",Text,LabelSize):) else if[Page == 5] (
+    Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Wi-Fi",Text,LabelSize):
+   ) else (Kernel.graphics.text(TabX + LabelOffset,Y + 55,"Storage",Text,LabelSize):)
+   Page = Page + 1:
+  )
+  if[DevicePage == 6] (Function.call(StorageSettings:Drives:Draw [X,Y,Width,Height,Lime]): feed:) else()
+  if[DevicePage == 5] (
+   Function.call(WifiSettings:Networks:Draw [X,Y,Width,Height,Lime]):
+   feed:
+  ) else()
+  if[DevicePage == 0] (Kernel.graphics.text(Left,Y + 98,"Device status",Text,20):) else if[DevicePage == 1] (
+   Kernel.graphics.text(Left,Y + 98,"Connected USB devices",Text,20):
+   if[Function.call(Drivers.Audio:Microphone:Ready [])] (
+    usize MicX = X + Width - 332:
+    Function.call(Taskbar:Chrome:Round [MicX,Y + 94,152,29,0x355242]):
+    u32 Result = Function.call(Drivers.Audio:Microphone:State []):
+    if[Result == 1] (Kernel.graphics.text(MicX + 12,Y + 101,"Sampling mic...",Text,14):) else if[Result == 2] (
+     Kernel.graphics.text(MicX + 12,Y + 101,"Mic peak",Text,14):
+     Kernel.graphics.number(MicX + 77,Y + 101,u64(Function.call(Drivers.Audio:Microphone:Peak [])),Text,14):
+     Kernel.graphics.text(MicX + 107,Y + 101,"%",Text,14):
+    ) else if[Result == 3] (Kernel.graphics.text(MicX + 12,Y + 101,"Retry mic   (M)",Text,14):) else (
+     Kernel.graphics.text(MicX + 12,Y + 101,"Test mic   (M)",Text,14):
+    )
+   ) else()
+   if[Function.call(Drivers.Audio:Speaker:Ready [])] (
+    Function.call(Taskbar:Chrome:Round [X + Width - 172,Y + 94,152,29,0x355242]):
+    Kernel.graphics.text(X + Width - 160,Y + 101,"Test speaker   (T)",Text,14):
+   ) else()
+  ) else if[DevicePage == 2] (
+   Kernel.graphics.text(Left,Y + 98,"Desktop outputs",Text,20):
+   Kernel.graphics.number(Left + 169,Y + 98,u64(Function.call(Compositor:Canvas:Output [0,0])),Lime,20):
+   Kernel.graphics.text(Left,Y + 126,"Boot buffers",Muted,14):
+   Kernel.graphics.number(Left + 86,Y + 126,u64(Function.call(Compositor:Canvas:Output [0,7])),Text,14):
+   usize Edids = Function.call(Compositor:Canvas:Output [0,8]):
+   if[Edids != usize(4294967295)] (
+    Kernel.graphics.text(Left + 118,Y + 126,"UEFI outputs",Muted,14):
+    Kernel.graphics.number(Left + 211,Y + 126,u64(Function.call(Compositor:Canvas:Output [0,9])),Text,14):
+    Kernel.graphics.text(Left + 245,Y + 126,"Monitor EDIDs",Muted,14):
+    Kernel.graphics.number(Left + 343,Y + 126,u64(Edids),Text,14):
+   ) else()
+  ) else if[DevicePage == 3] (
+   Kernel.graphics.text(Left,Y + 98,"Bluetooth devices",Text,20):
+   if[Function.call(Drivers.Usb:Devices:BluetoothResponding []) and (QueuedScan or not Function.call(Drivers.BlueLink:Peer:Active []) or Function.call(Drivers.BlueLink:Peer:CanInterruptForScan []))] (
+    Function.call(Taskbar:Chrome:Round [X + Width - 172,Y + 94,152,29,0x355242]):
+    if[QueuedScan] (Kernel.graphics.text(X + Width - 160,Y + 101,"Starting scan...",Text,14):) else if[Function.call(Drivers.Bluetooth:Radio:Scanning [])] (Kernel.graphics.text(X + Width - 160,Y + 101,"Scanning...",Text,14):) else (
+     Kernel.graphics.text(X + Width - 160,Y + 101,"Scan nearby   (S)",Text,14):
+    )
+   ) else()
+  ) else (
+   Kernel.graphics.text(Left,Y + 98,"Hardware inventory",Text,20):
+  )
+  u32 Total = Function.call(Desktop:Shell:HardwareCount []):
+  if[DevicePage == 3 and BluetoothFocus >= Total] (BluetoothFocus = 0:) else()
+  usize RowHeight = 47:
+  if[DevicePage == 4] (RowHeight = 32:) else()
+  usize HeaderHeight = 132:
+  if[DevicePage == 2] (HeaderHeight = 155:) else()
+  DeviceRows = u32((Height - HeaderHeight - 43) / RowHeight):
+  if[DeviceRows == 0] (DeviceRows = 1:) else()
+  if[DeviceFirst + DeviceRows > Total] (
+   if[DeviceRows < Total] (DeviceFirst = Total - DeviceRows:) else (DeviceFirst = 0:)
+  ) else()
+  u32 I = 0:
+  u32 Word = 0:
+  if[DevicePage == 0] (Word = Function.call(Taskbar:Chrome:StatusWord []):) else()
+  loop (
+   if[I >= DeviceRows or DeviceFirst + I >= Total] (loop.end:) else()
+   usize Row = Y + HeaderHeight + usize(I) * RowHeight:
+   Kernel.graphics.rectangle(Left,Row,W,RowHeight - 2,Panel):
+   u32 Index = DeviceFirst + I:
+   if[DevicePage == 0] (
+    u8 Item = Function.call(Taskbar:Chrome:StatusItem [u8(Index),Word]):
+    Function.call(Taskbar:Chrome:DeviceRow [Item,Left + 12,Left + 125,Row + 5,Left + W - 12,Word]):
+   ) else if[DevicePage == 1] (
+    Function.call(Desktop:Shell:UsbRow [Index,Left + 12,Row + 5,W - 12]):
+   ) else if[DevicePage == 2] (Function.call(Desktop:Shell:DisplayRow [Index,Left + 12,Row + 5,W - 12]):) else if[DevicePage == 3] (
+    if[Index == BluetoothFocus] (Kernel.graphics.rectangle(Left,Row,3,RowHeight - 2,Lime):) else()
+    Function.call(Desktop:Shell:BluetoothRow [Index,Left + 12,Row + 5,W - 12]):
+   ) else (
+    Function.call(Desktop:Shell:BusRow [Index,Left + 12,Row + 7,W - 12]):
+   )
+   I = I + 1:
+  )
+  if[Total == 0 and DevicePage == 1] (Kernel.graphics.text(Left,Y + 146,"No USB devices enumerated",Muted,14):) else()
+  if[Total == 0 and DevicePage == 3] (
+   if[Function.call(Drivers.RealtekBluetooth:Firmware:Busy [])] (
+    Kernel.graphics.text(Left,Y + 146,"Loading Realtek Bluetooth firmware...",Muted,14):
+   ) else if[Function.call(Drivers.RealtekBluetooth:Firmware:Failed [])] (
+    Kernel.graphics.text(Left,Y + 146,"Realtek Bluetooth firmware setup failed",Muted,14):
+   ) else if[not Function.call(Drivers.Usb:Devices:BluetoothResponding [])] (
+    Kernel.graphics.text(Left,Y + 146,"No responding Bluetooth controller",Muted,14):
+   ) else if[Function.call(Drivers.Bluetooth:Radio:Scanning [])] (
+    Kernel.graphics.text(Left,Y + 146,"Looking for discoverable devices...",Muted,14):
+   ) else if[Function.call(Drivers.Bluetooth:Radio:LastError []) != 0 or (ScanAttempted and not ScanStarted)] (
+    Kernel.graphics.text(Left,Y + 146,"Scan failed. Select Scan nearby to retry.",Muted,14):
+   ) else if[ScanAttempted] (Kernel.graphics.text(Left,Y + 146,"No discoverable devices found",Muted,14):) else (
+    Kernel.graphics.text(Left,Y + 146,"Make your device discoverable, then select Scan nearby.",Muted,14):
+   )
+  ) else()
+  if[DevicePage == 3] (Function.call(Desktop:Shell:PairFooter [Left,Y + Height - 27]):) else if[Total > DeviceRows] (
+   Kernel.graphics.text(Left,Y + Height - 25,"Up / Down to scroll",Muted,12):
+   Function.call(Taskbar:Chrome:Round [X + Width - 117,Y + Height - 29,47,23,Panel]):
+   Function.call(Taskbar:Chrome:Round [X + Width - 66,Y + Height - 29,47,23,Panel]):
+   Kernel.graphics.text(X + Width - 106,Y + Height - 25,"Prev",Text,13):
+   Kernel.graphics.text(X + Width - 56,Y + Height - 25,"Next",Text,13):
+  ) else if[DevicePage == 2] (
+   usize Group = Function.call(Compositor:Canvas:Output [0,10]):
+   usize Buffers = Function.call(Compositor:Canvas:Output [0,7]):
+   usize FirmwareOutputs = Function.call(Compositor:Canvas:Output [0,9]):
+   if[Group > 1 and Group < 4294967295] (
+    Kernel.graphics.text(Left,Y + Height - 25,"Firmware shares one framebuffer across multiple monitors.",Muted,12):
+   ) else if[usize(Total) < Buffers] (
+    Kernel.graphics.text(Left,Y + Height - 25,"Some boot framebuffers could not be used independently.",Muted,12):
+   ) else if[FirmwareOutputs < 4294967295 and FirmwareOutputs > Buffers] (
+    Kernel.graphics.text(Left,Y + Height - 25,"The bootloader supplied fewer framebuffers than UEFI graphics outputs.",Muted,12):
+   ) else if[FirmwareOutputs < Function.call(Compositor:Canvas:Output [0,8])] (
+    Kernel.graphics.text(Left,Y + Height - 25,"UEFI found more monitor EDIDs than independent graphics outputs.",Muted,12):
+   ) else if[Total == 1 and Buffers == 1] (
+    Kernel.graphics.text(Left,Y + Height - 25,"The bootloader supplied one independent framebuffer.",Muted,12):
+   ) else()
+  ) else (
+   Kernel.graphics.text(Left,Y + Height - 25,"Left / Right to switch tabs",Muted,12):
+  )
+  if[DevicePage == 0] (Kernel.serial.write("ZOS_DEVICES_READY\n"):) else if[DevicePage == 1] (
+   Kernel.serial.write("ZOS_PERIPHERALS_READY\n"):
+  ) else if[DevicePage == 2] (Kernel.serial.write("ZOS_DISPLAYS_READY count="): Kernel.serial.number(Total): Kernel.serial.write("\n"):) else if[DevicePage == 3] (
+   Kernel.serial.write("ZOS_BLUETOOTH_VIEW nearby="): Kernel.serial.number(Total): Kernel.serial.write("\n"):
+  ) else()
+ )
+
+ silent brain SelectTab[u8 Page] (
+  if[Page == DevicePage or Page > 6] (feed:) else()
+  Function.call(WifiSettings:Networks:Cancel []):
+  DevicePage = Page: DeviceFirst = 0:
+  if[Page == 6] (Function.call(StorageSettings:Drives:Refresh []):) else()
+  Function.call(Desktop:Shell:Devices []):
+ )
+ noticed brain DeviceTab[status Next] (
+  if[Next and DevicePage < 6] (Function.call(Desktop:Shell:SelectTab [DevicePage + 1]):) else if[not Next and DevicePage > 0] (
+   Function.call(Desktop:Shell:SelectTab [DevicePage - 1]):
+  ) else()
+ )
+ noticed brain ScrollDevices[status Next] (
+  if[DevicePage == 6] (
+   if[Function.call(StorageSettings:Drives:Step [Next])] (Function.call(Desktop:Shell:Devices []):) else()
+   feed:
+  ) else()
+  if[DevicePage == 5] (
+   if[Function.call(WifiSettings:Networks:Step [Next])] (Function.call(Desktop:Shell:Devices []):) else()
+   feed:
+  ) else()
+  u32 Total = Function.call(Desktop:Shell:HardwareCount []):
+  if[DevicePage == 3] (
+   if[Function.call(Drivers.BlueLink:Peer:Active [])] (feed:) else()
+   if[Next and BluetoothFocus + 1 < Total] (BluetoothFocus = BluetoothFocus + 1:) else if[not Next and BluetoothFocus > 0] (
+    BluetoothFocus = BluetoothFocus - 1:
+   ) else (feed:)
+   if[BluetoothFocus < DeviceFirst] (DeviceFirst = BluetoothFocus:) else if[BluetoothFocus >= DeviceFirst + DeviceRows] (
+    DeviceFirst = BluetoothFocus + 1 - DeviceRows:
+   ) else()
+   Function.call(Desktop:Shell:Devices []): feed:
+  ) else()
+  if[Next and DeviceFirst + DeviceRows < Total] (DeviceFirst = DeviceFirst + 1:) else if[not Next and DeviceFirst > 0] (
+   DeviceFirst = DeviceFirst - 1:
+  ) else (feed:)
+  Function.call(Desktop:Shell:Devices []):
+ )
+ noticed brain OpenDevices[] (
+  DevicePage = 0: DeviceFirst = 0:
+  Function.call(Drivers.Usb:Devices:Refresh []):
+  Function.call(Desktop:Shell:Devices []):
+ )
+ noticed brain TestSpeaker[] (
+  if[DevicePage == 3 and Function.call(Drivers.BtAcl:Media:State []) == 2] (Function.call(Drivers.BtAcl:Media:Tone []): feed:) else()
+  if[DevicePage == 1 and Function.call(Drivers.Audio:Speaker:Ready [])] (Function.call(Drivers.Audio:Speaker:Tone []):) else()
+ )
+ noticed brain TestMicrophone[] (
+  if[DevicePage == 1 and Function.call(Drivers.Audio:Microphone:Ready [])] (
+   Function.call(Drivers.Audio:Microphone:Test []):
+   Function.call(Desktop:Shell:Devices []):
+  ) else()
+ )
+ noticed brain ClickDeviceTab[usize AtX, usize AtY] (
+  if[AtX < X or AtX >= X + Width or AtY < Y or AtY >= Y + Height] (feed:) else()
+  if[AtY >= Y + 48 and AtY < Y + 80 and AtX >= X + 20] (
+   usize Pitch = Function.call(Desktop:Shell:TabPitch []):
+   usize Slot = (AtX - X - 20) / Pitch:
+   if[Slot < 7 and (AtX - X - 20) % Pitch < Pitch - 6] (Function.call(Desktop:Shell:SelectTab [u8(Slot)]):) else()
+  ) else if[DevicePage == 6] (
+   u32 Action = Function.call(StorageSettings:Drives:Click [X,Y,Width,Height,AtX,AtY]):
+   if[Action == 2] (Function.call(Desktop:Shell:OpenStorageFolder []):) else if[Action == 1] (Function.call(Desktop:Shell:Devices []):) else()
+  ) else if[DevicePage == 5] (
+   if[Function.call(WifiSettings:Networks:Click [X,Y,Width,Height,AtX,AtY])] (Function.call(Desktop:Shell:Devices []):) else()
+  ) else if[DevicePage == 0 and AtY >= Y + 132 and AtY < Y + 177 and DeviceFirst == 0 and AtX >= X + 20 and AtX < X + Width - 20] (
+   Function.call(Desktop:Shell:ShowWifi []):
+  ) else if[DevicePage == 3 and AtY >= Y + 94 and AtY < Y + 123 and AtX >= X + Width - 172 and AtX < X + Width - 20] (
+   Function.call(Desktop:Shell:BluetoothScan []):
+  ) else if[DevicePage == 3 and AtY >= Y + Height - 32 and AtY < Y + Height - 6] (
+   u32 State = Function.call(Drivers.BlueLink:Peer:State []):
+   if[State == 3 and AtX >= X + Width - 203 and AtX < X + Width - 116] (
+    Function.call(Desktop:Shell:PairConfirm [alive]):
+   ) else if[State == 3 and AtX >= X + Width - 108 and AtX < X + Width - 20] (
+    Function.call(Desktop:Shell:PairConfirm [dead]):
+   ) else if[(State == 1 or State == 2 or State == 4 or State == 5) and AtX >= X + Width - 180 and AtX < X + Width - 20] (
+    Function.call(Desktop:Shell:PairAction []):
+   ) else if[State == 5 and AtX >= X + Width - 338 and AtX < X + Width - 192] (
+    Function.call(Desktop:Shell:TestSpeaker []):
+   ) else()
+  ) else if[DevicePage == 3 and AtY >= Y + 132 and AtX >= X + 20 and AtX < X + Width - 20] (
+   u32 Row = u32((AtY - Y - 132) / 47):
+   if[not Function.call(Drivers.BlueLink:Peer:Active []) and Row < DeviceRows and DeviceFirst + Row < Function.call(Drivers.Bluetooth:Radio:Found [])] (
+    BluetoothFocus = DeviceFirst + Row:
+    if[Function.call(Drivers.BlueLink:Peer:Known [BluetoothFocus]) and AtX >= X + Width - 115 and AtX < X + Width - 46 and (AtY - Y - 132) % 47 >= 8 and (AtY - Y - 132) % 47 < 33] (
+     Function.call(Desktop:Shell:ForgetPeer []):
+    ) else (
+     Function.call(Desktop:Shell:PairAction []):
+     Function.call(Desktop:Shell:Devices []):
+    )
+   ) else()
+  ) else if[DevicePage == 1 and AtY >= Y + 94 and AtY < Y + 123 and AtX >= X + Width - 172 and AtX < X + Width - 20] (
+   Function.call(Desktop:Shell:TestSpeaker []):
+  ) else if[DevicePage == 1 and AtY >= Y + 94 and AtY < Y + 123 and AtX >= X + Width - 332 and AtX < X + Width - 180] (
+   Function.call(Desktop:Shell:TestMicrophone []):
+  ) else if[AtY >= Y + Height - 29 and AtY < Y + Height - 6 and AtX >= X + Width - 117 and AtX < X + Width - 19] (
+   Function.call(Desktop:Shell:ScrollDevices [AtX >= X + Width - 66]):
+  ) else()
+ )
+
+ silent brain FileName[u32 Index, usize Left, usize Top, usize Right, u32 Size] (
+  u32 Column = 0:
+  loop (
+   u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [Index, Column]):
+   if[Ch == 0] (loop.end:) else()
+   u32 Advance = Function.call(Font:Ui:Glyph [Ch, Left, Top, Text, Size, Right]):
+   if[Advance == 0] (loop.end:) else()
+   Left = Left + usize(Advance):
+   Column = Column + 1:
+  )
+ )
+
+ silent brain FileMark[usize Left, usize Top, status Folder, u8 Kind] (
+  if[Folder] (
+   Kernel.graphics.rectangle(Left, Top + 3, 7, 4, 0xc7954e):
+   Kernel.graphics.rectangle(Left, Top + 5, 16, 10, 0xe8be72):
+   Kernel.graphics.rectangle(Left + 1, Top + 7, 14, 7, 0xf5d389):
+  ) else (
+   u32 Ink = 0x96b5a2:
+   if[Kind == 1] (Ink = 0x9abceb:) else if[Kind == 2] (Ink = 0xb39bdf:) else()
+   Kernel.graphics.rectangle(Left + 2, Top, 10, 1, Ink):
+   Kernel.graphics.rectangle(Left + 2, Top + 1, 12, 15, Ink):
+   Kernel.graphics.rectangle(Left + 4, Top + 6, 7, 1, Ground):
+   Kernel.graphics.rectangle(Left + 4, Top + 9, 5, 1, Ground):
+  )
+ )
+
+ silent brain ExplorerSidebar[] (
+  Kernel.graphics.rectangle(X + 1, Y + 82, Nav - 1, Height - 116, 0x202b25):
+  Kernel.graphics.rectangle(X + Nav, Y + 82, 1, Height - 116, Edge):
+  Kernel.graphics.text(X + 17, Y + 101, "Locations", Muted, 13):
+  Function.call(Taskbar:Chrome:Round [X + 8, Y + 128, Nav - 16, 35, 0x35463c]):
+  Kernel.graphics.rectangle(X + 9, Y + 139, 3, 12, Lime):
+  Kernel.graphics.rectangle(X + 21, Y + 140, 15, 10, Text):
+  Kernel.graphics.rectangle(X + 22, Y + 141, 13, 7, Panel):
+  Kernel.graphics.rectangle(X + 25, Y + 151, 7, 1, Text):
+  Kernel.graphics.text(X + 45, Y + 137, "This PC", Text, 14):
+  Kernel.graphics.rectangle(X + 21, Y + 180, 15, 10, Muted):
+  Kernel.graphics.rectangle(X + 22, Y + 181, 13, 7, Panel):
+  Kernel.graphics.rectangle(X + 26, Y + 192, 5, 1, Muted):
+  Kernel.graphics.text(X + 45, Y + 177, "Desktop", Text, 14):
+  Kernel.graphics.rectangle(X + 22, Y + 220, 13, 10, Muted):
+  Kernel.graphics.rectangle(X + 24, Y + 222, 9, 6, Panel):
+  Kernel.graphics.rectangle(X + 20, Y + 223, 2, 1, Muted):
+  Kernel.graphics.rectangle(X + 20, Y + 226, 2, 1, Muted):
+  Kernel.graphics.rectangle(X + 35, Y + 223, 2, 1, Muted):
+  Kernel.graphics.rectangle(X + 35, Y + 226, 2, 1, Muted):
+  Kernel.graphics.text(X + 45, Y + 217, "SettingsOS", Text, 14):
+  if[Function.call(Storage.Explorer:Volume:HasPartitions [])] (
+   Function.call(Taskbar:Chrome:Round [X + 8,Y + 250,Nav - 16,31,Panel]):
+   Kernel.graphics.text(X + 16,Y + 257,"Next volume",Text,14):
+   Kernel.graphics.text(X + 16,Y + 298,"Volume",Muted,13):
+   Kernel.graphics.number(X + 69,Y + 298,u64(Function.call(Storage.Explorer:Volume:PartitionNumber [])),Text,13):
+  ) else()
+ )
+
+ noticed brain DrawFiles[] (
+  Function.call(Desktop:Shell:BeginClient []):
+  Function.call(Desktop:Shell:PaintDrawFiles []):
+  Function.call(Compositor:Canvas:Full []):
+ )
+ silent brain PaintDrawFiles[] (
+  Function.call(Desktop:Shell:Frame [6]):
+  usize Left = X + Nav + 20:
+  usize Right = X + Width - 20:
+  u32 Disks = Function.call(Storage.Block:Media:StorageCount []):
+  status Mounted = Function.call(Storage.Explorer:Volume:Mounted []):
+  status Writable = Mounted and Function.call(Storage.Explorer:App:CanWrite []):
+  Kernel.graphics.rectangle(X + 1, Y + 38, Width - 2, 44, Panel):
+  if[Nav > 0] (Function.call(Desktop:Shell:ExplorerSidebar []):) else()
+  if[PreviewOpen] (
+   Function.call(Taskbar:Chrome:Round [X + 14, Y + 45, 71, 29, 0x344339]):
+   Kernel.graphics.text(X + 24, Y + 51, "< Back", Text, 14):
+   Kernel.graphics.text(X + 106, Y + 52, "Text preview", Muted, 14):
+   Function.call(Desktop:Shell:FileName [SelectedFile, Left, Y + 98, Right, 21]):
+   if[Writable] (
+    Function.call(Taskbar:Chrome:Round [Right - 96, Y + 45, 96, 29, 0x344339]):
+    Kernel.graphics.text(Right - 76, Y + 51, "Edit    (E)", Text, 14):
+   ) else()
+   usize Top = Y + 132:
+   usize H = Height - 184:
+   Function.call(Taskbar:Chrome:Round [Left, Top, Right - Left, H, Panel]):
+   Function.call(Storage.Explorer:Volume:DrawPreview [Left + 14, Top + 16, Text, 15, u32(Right - Left - 28), u32((H - 32) / 21)]):
+   if[FileAction == 7] (Kernel.graphics.text(X + 18,Y + Height - 25,"This file could not be opened in NotesOS.",Muted,13):) else if[Function.call(Storage.Explorer:Volume:PreviewClipped [])] (
+    Kernel.graphics.text(X + 18, Y + Height - 25, "Showing the first 240 bytes", Muted, 13):
+   ) else if[Writable] (Kernel.graphics.text(X + 18, Y + Height - 25, "Text preview", Muted, 13):) else (Kernel.graphics.text(X + 18, Y + Height - 25, "Read only", Muted, 13):)
+   feed:
+  ) else()
+  usize PathEnd = Right - 86:
+  if[Disks > 1] (PathEnd = PathEnd - 106:) else()
+  Function.call(Taskbar:Chrome:Round [X + 14, Y + 45, PathEnd - X - 22, 29, Ground]):
+  if[Function.call(Storage.Explorer:Volume:DirectoryDepth []) > 0] (
+   Kernel.graphics.text(X + 26,Y + 51,"<  Up",Text,14):
+   usize At = X + 90: u32 I = 0:
+   loop (
+    if[At + 10 >= PathEnd] (loop.end:) else()
+    u8 Ch = Function.call(Storage.Explorer:Volume:FolderChar [I]):
+    if[Ch == 0] (loop.end:) else()
+    u32 Advance = Function.call(Font:Ui:Glyph [Ch,At,Y + 51,Text,14,PathEnd]):
+    if[Advance == 0] (loop.end:) else()
+    At = At + usize(Advance):
+    I = I + 1:
+   )
+  ) else (
+   Kernel.graphics.text(X + 28, Y + 51, "This PC", Text, 14):
+   if[Disks > 0] (
+    u32 Internal = Function.call(Storage.Block:Media:InternalIndex []):
+    if[Internal != 0] (
+     Kernel.graphics.text(X + 87,Y + 51,">   Internal drive",Muted,14):
+     Kernel.graphics.number(X + 202,Y + 51,u64(Internal),Text,14):
+    ) else (
+     Kernel.graphics.text(X + 87,Y + 51,">   USB port",Muted,14):
+     Kernel.graphics.number(X + 177,Y + 51,u64(Function.call(Drivers.Usb:Devices:SelectedPort [])),Text,14):
+    )
+   ) else()
+  )
+  if[Disks > 1] (
+   Function.call(Taskbar:Chrome:Round [Right - 187, Y + 45, 98, 29, Ground]):
+   Kernel.graphics.text(Right - 176, Y + 51, "Next drive", Text, 14):
+  ) else()
+  Function.call(Taskbar:Chrome:Round [Right - 81, Y + 45, 81, 29, Ground]):
+  Kernel.graphics.text(Right - 68, Y + 51, "Refresh", Text, 14):
+  if[Mounted] (
+   Kernel.graphics.text(Left + 36, Y + 101, "Name", Muted, 13):
+   if[Writable] (
+    Function.call(Taskbar:Chrome:Round [Right - 96, Y + 87, 96, 29, 0x344339]):
+    Kernel.graphics.text(Right - 86, Y + 93, "New text  (N)", Text, 13):
+   ) else (Kernel.graphics.text(Right - 106, Y + 101, "Type", Muted, 13):)
+   Kernel.graphics.rectangle(Left, Y + 125, Right - Left, 1, Edge):
+   u32 Count = Function.call(Storage.Explorer:Volume:Count []):
+   u32 Row = 0:
+   loop (
+    if[Row >= FileRows or FirstFile + Row >= Count] (loop.end:) else()
+    u32 Index = FirstFile + Row:
+    usize Top = Y + 132 + usize(Row) * 32:
+    if[Index == SelectedFile] (
+     Function.call(Taskbar:Chrome:Round [Left, Top, Right - Left, 31, 0x34483c]):
+     Kernel.graphics.rectangle(Left + 1, Top + 8, 3, 15, Lime):
+    ) else()
+    status Folder = Function.call(Storage.Explorer:Volume:IsDirectory [Index]):
+    u8 Kind = Function.call(Storage.Explorer:Volume:PackageKind [Index]):
+    Function.call(Desktop:Shell:FileMark [Left + 11, Top + 8, Folder, Kind]):
+    Function.call(Desktop:Shell:FileName [Index, Left + 36, Top + 7, Right - 119, 15]):
+    if[Folder] (Kernel.graphics.text(Right - 106, Top + 8, "Folder", Muted, 13):) else if[Kind == 1] (
+     Kernel.graphics.text(Right - 106, Top + 8, "Z# application", Muted, 13):
+    ) else if[Kind == 2] (Kernel.graphics.text(Right - 106, Top + 8, "Z# game", Muted, 13):) else (
+     Kernel.graphics.text(Right - 106, Top + 8, "File", Muted, 13):
+    )
+    Row = Row + 1:
+   )
+   if[Count == 0] (Kernel.graphics.text(Left + 12, Y + 148, "This directory is empty.", Muted, 15):) else()
+   if[FileAction != 0] (Function.call(Desktop:Shell:ClipboardMessage [X + 18,Y + Height - 25]):) else if[ReadFailed] (Kernel.graphics.text(X + 18, Y + Height - 25, "Could not read this file", Muted, 13):) else if[Function.call(Storage.Explorer:Volume:Truncated [])] (
+    Kernel.graphics.text(X + 18, Y + Height - 25, "Directory listing limit reached", Muted, 13):
+   ) else (
+    Kernel.graphics.text(X + 18, Y + Height - 25, "Items", Muted, 13):
+    Kernel.graphics.number(X + 61, Y + Height - 25, u64(Count), Text, 13):
+    if[Width >= 550] (Kernel.graphics.text(X + 96,Y + Height - 25,"Ctrl+C copy   Tab drive   Ctrl+V paste",Muted,12):) else()
+   )
+   u32 Format = Function.call(Storage.Explorer:Volume:Kind []):
+   if[Format == 2] (
+    u32 Legacy = Function.call(Storage.Ext:Volume:LegacyKind []):
+    if[Legacy == 2] (Kernel.graphics.text(Right - 127,Y + Height - 25,"ext2",Muted,12):) else if[Legacy == 3] (
+     Kernel.graphics.text(Right - 127,Y + Height - 25,"ext3",Muted,12):
+    ) else (Kernel.graphics.text(Right - 127,Y + Height - 25,"ext4",Muted,12):)
+   ) else if[Format == 3] (
+    Kernel.graphics.text(Right - 127,Y + Height - 25,"exFAT",Muted,12):
+   ) else (Kernel.graphics.text(Right - 127,Y + Height - 25,"FAT",Muted,12):)
+   if[Writable] (Kernel.graphics.text(Right - 80,Y + Height - 25,"Writable",Muted,12):) else (Kernel.graphics.text(Right - 80,Y + Height - 25,"Read only",Muted,12):)
+  ) else (
+   Kernel.graphics.text(Left, Y + 99, "Devices and drives", Text, 22):
+   if[Disks > 0] (
+    Kernel.graphics.text(Left, Y + 147, "No readable volume on this drive", Text, 16):
+    Kernel.graphics.text(Left, Y + 177, "Supported formats include FAT, exFAT and ext2/3/4.", Muted, 14):
+   ) else (
+    Kernel.graphics.text(Left, Y + 147, "No storage drives detected", Text, 16):
+    Kernel.graphics.text(Left, Y + 177, "Connect a USB drive, then choose Refresh.", Muted, 14):
+   )
+   if[FileAction != 0] (Function.call(Desktop:Shell:ClipboardMessage [X + 18,Y + Height - 25]):) else()
+  )
+ )
+
+ silent brain ClipboardMessage[usize Left, usize Top] (
+  if[FileAction == 7] (Kernel.graphics.text(Left,Top,"This file could not be opened in NotesOS.",Muted,13):) else if[FileAction == 5] (Kernel.graphics.text(Left,Top,"No app is registered for this file.",Muted,13):) else if[FileAction == 6] (Kernel.graphics.text(Left,Top,"Could not open this folder.",Muted,13):) else if[FileAction == 1] (Kernel.graphics.text(Left,Top,"Copied. Tab changes drive. Ctrl+V pastes.",Muted,13):) else if[FileAction == 2] (
+   Kernel.graphics.text(Left,Top,"Pasted a new file.",Muted,13):
+  ) else if[FileAction == 3] (Kernel.graphics.text(Left,Top,"Could not copy. Select a regular file up to 4 MiB.",Muted,13):) else (
+   Kernel.graphics.text(Left,Top,"Paste failed. Check name, space and write access.",Muted,13):
+  )
+ )
+ noticed brain Clipboard[status Paste] (
+  if[PreviewOpen] (feed:) else()
+
+  u32 Before = Function.call(Drivers.Usb:Devices:Revision []):
+  Function.call(Drivers.Usb:Devices:Refresh []):
+  if[Before != Function.call(Drivers.Usb:Devices:Revision [])] (Function.call(Desktop:Shell:LoadFiles []): feed:) else()
+  if[Paste] (
+   if[Function.call(Storage.Clipboard:Files:Paste [])] (
+    FileAction = 2: Kernel.serial.write("ZOS_EXPLORER_PASTED\n"):
+    Function.call(Desktop:Shell:Reload []): feed:
+   ) else (FileAction = 4: Kernel.serial.write("ZOS_EXPLORER_PASTE_FAILED\n"):)
+  ) else (
+   if[Function.call(Storage.Clipboard:Files:Copy [SelectedFile])] (
+    FileAction = 1: Kernel.serial.write("ZOS_EXPLORER_COPIED\n"):
+   ) else (FileAction = 3: Kernel.serial.write("ZOS_EXPLORER_COPY_FAILED\n"):)
+  )
+  Function.call(Desktop:Shell:DrawFiles []):
+ )
+ noticed brain BeginEditor[status New] (
+  FileAction = 0:
+  u32 Index = SelectedFile:
+  if[New] (Index = 0xffffffff:) else()
+  if[not Function.call(Main:Kernel:OpenNote [Index,dead])] (
+   FileAction = 7: Kernel.serial.write("ZOS_EDITOR_REFUSED\n"):
+   Function.call(Desktop:Shell:DrawFiles []):
+  ) else()
+ )
+ noticed brain LoadFiles[] (
+  u32 Refreshed = Function.call(Storage.Explorer:Volume:Refresh []):
+  Function.call(Desktop:Shell:FolderReady []):
+ )
+ noticed brain FolderReady[] (
+  FirstFile = 0:
+  SelectedFile = 0:
+  PreviewOpen = dead:
+  ReadFailed = dead:
+  Function.call(Desktop:Shell:DrawFiles []):
+  Function.call(Desktop:Shell:AnnounceFiles []):
+ )
+ noticed brain AnnounceFiles[] (
+  Kernel.serial.write("ZOS_EXPLORER_READY mounted="):
+  Kernel.serial.number(u64(Function.call(Storage.Explorer:Volume:Mounted []))):
+  Kernel.serial.write(" entries="):
+  Kernel.serial.number(u64(Function.call(Storage.Explorer:Volume:Count []))):
+  Kernel.serial.write("\n"):
+ )
+
+ noticed brain Reload[] (
+  if[Function.call(Storage.Explorer:Volume:ReloadFolder [])] (Function.call(Desktop:Shell:FolderReady []):) else (Function.call(Desktop:Shell:LoadFiles []):)
+ )
+ noticed brain Parent[] (
+  if[Function.call(Storage.Explorer:Volume:Parent [])] (Function.call(Desktop:Shell:FolderReady []):) else (Function.call(Desktop:Shell:LoadFiles []):)
+ )
+ noticed brain NextDisk[] (
+  FileAction = 0:
+
+  if[Function.call(Storage.Block:Media:NextDisk [])] (Function.call(Desktop:Shell:LoadFiles []):) else()
+ )
+
+ noticed brain Files[] (
+  FileAction = 0:
+
+  Function.call(Drivers.Usb:Devices:Refresh []):
+  Function.call(Desktop:Shell:LoadFiles []):
+ )
+
+ noticed status Preview[] (feed(PreviewOpen):)
+
+ noticed brain ClosePreview[] (
+  FileAction = 0:
+
+  PreviewOpen = dead:
+  Function.call(Desktop:Shell:DrawFiles []):
+  Kernel.serial.write("ZOS_TEXT_CLOSED\n"):
+ )
+
+ noticed brain OpenSelected[] (
+  FileAction = 0:
+
+  if[Function.call(Storage.Explorer:Volume:IsDirectory [SelectedFile])] (
+   if[Function.call(Storage.Explorer:Volume:EnterFolder [SelectedFile])] (
+    Function.call(Desktop:Shell:FolderReady []):
+    Kernel.serial.write("ZOS_FOLDER_OPEN\n"):
+   ) else (FileAction = 6: Function.call(Desktop:Shell:DrawFiles []):)
+   feed:
+  ) else()
+  u8 Kind = Function.call(Storage.Explorer:Volume:PackageKind [SelectedFile]):
+  if[Kind != 0] (
+   Function.call(Main:Kernel:OpenExternal [SelectedFile, Kind]):
+   feed:
+  ) else()
+  if[not Function.call(Storage.Explorer:Volume:IsText [SelectedFile])] (
+   if[Function.call(Storage.Explorer:App:FileSize [SelectedFile]) <= 1048576] (Function.call(Desktop:Shell:BeginEditor [dead]):) else (
+    FileAction = 5: Function.call(Desktop:Shell:DrawFiles []):
+   )
+   feed:
+  ) else()
+  PreviewOpen = Function.call(Storage.Explorer:Volume:OpenText [SelectedFile]):
+  ReadFailed = not PreviewOpen:
+  Function.call(Desktop:Shell:DrawFiles []):
+  if[PreviewOpen] (
+   Kernel.serial.write("ZOS_TEXT_READY bytes="):
+   Kernel.serial.number(u64(Function.call(Storage.Explorer:Volume:PreviewSize []))):
+   Kernel.serial.write("\n"):
+  ) else()
+ )
+
+ noticed brain SelectFile[status Next] (
+  FileAction = 0:
+
+  if[PreviewOpen] (feed:) else()
+  if[Next] (
+   if[SelectedFile + 1 >= Function.call(Storage.Explorer:Volume:Count [])] (feed:) else()
+   SelectedFile = SelectedFile + 1:
+   if[SelectedFile >= FirstFile + FileRows] (FirstFile = SelectedFile - FileRows + 1:) else()
+  ) else (
+   if[SelectedFile == 0] (feed:) else()
+   SelectedFile = SelectedFile - 1:
+   if[SelectedFile < FirstFile] (FirstFile = SelectedFile:) else()
+  )
+  ReadFailed = dead:
+  Function.call(Desktop:Shell:DrawFiles []):
+ )
+
+ noticed brain ClickFile[usize AtX, usize AtY] (
+  if[AtX < X or AtX >= X + Width or AtY < Y or AtY >= Y + Height] (feed:) else()
+  if[Nav > 0 and AtX >= X + 8 and AtX < X + Nav - 8] (
+   if[Function.call(Storage.Explorer:Volume:HasPartitions []) and AtY >= Y + 250 and AtY < Y + 281] (
+    u32 N = Function.call(Storage.Explorer:Volume:NextVolume []):
+    Function.call(Desktop:Shell:FolderReady []): feed:
+   ) else()
+   if[AtY >= Y + 168 and AtY < Y + 203] (Function.call(Main:Kernel:GoHome []): feed:) else()
+   if[AtY >= Y + 208 and AtY < Y + 243] (Function.call(Main:Kernel:OpenItem [1]): feed:) else()
+   if[PreviewOpen and AtY >= Y + 128 and AtY < Y + 163] (Function.call(Desktop:Shell:ClosePreview []): feed:) else()
+  ) else()
+  usize Right = X + Width - 20:
+  if[not PreviewOpen and AtY >= Y + 87 and AtY < Y + 116 and AtX >= Right - 96 and AtX < Right and Function.call(Storage.Explorer:App:CanWrite [])] (
+   Function.call(Desktop:Shell:BeginEditor [alive]): feed:
+  ) else()
+  if[AtY >= Y + 45 and AtY < Y + 74] (
+   if[PreviewOpen and AtX >= Right - 96 and AtX < Right and Function.call(Storage.Explorer:App:CanWrite [])] (
+    Function.call(Desktop:Shell:BeginEditor [dead]): feed:
+   ) else()
+   if[PreviewOpen and AtX >= X + 14 and AtX < X + 85] (Function.call(Desktop:Shell:ClosePreview []):) else if[not PreviewOpen] (
+    if[AtX >= Right - 81 and AtX < Right] (Function.call(Desktop:Shell:Reload []):) else if[Function.call(Storage.Explorer:Volume:DirectoryDepth []) > 0 and AtX >= X + 14 and AtX < X + 85] (Function.call(Desktop:Shell:Parent []):) else if[Function.call(Storage.Block:Media:StorageCount []) > 1 and AtX >= Right - 187 and AtX < Right - 89] (
+     Function.call(Desktop:Shell:NextDisk []):
+    ) else()
+   ) else()
+   feed:
+  ) else()
+  if[PreviewOpen or AtX < X + Nav + 20 or AtX >= Right or AtY < Y + 132] (feed:) else()
+  usize Row = (AtY - Y - 132) / 32:
+  if[Row >= usize(FileRows)] (feed:) else()
+  u32 Index = FirstFile + u32(Row):
+  if[Index >= Function.call(Storage.Explorer:Volume:Count [])] (feed:) else()
+  SelectedFile = Index:
+  ReadFailed = dead:
+  Function.call(Desktop:Shell:DrawFiles []):
+  Function.call(Desktop:Shell:OpenSelected []):
+ )
+)

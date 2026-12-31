@@ -1,0 +1,544 @@
+zsharp = type.script
+
+// Each filesystem lookup is bounded by the selected partition. The reader
+// walks extent trees on ext4 and classic inode block pointers on ext2/3.
+// One DMA allocation holds a scratch block, inode mapping, preview and names.
+noticed room Volume[] (
+ usize Page = 0:
+ usize V = 0:
+ u32 Base = 0:
+ u32 Length = 0:
+ u32 Blocks = 0:
+ u32 BlockSize = 0:
+ u32 First = 0:
+ u32 InodeSize = 0:
+ u32 Inodes = 0:
+ u32 PerGroup = 0:
+ u32 Groups = 0:
+ u32 DescriptorSize = 0:
+ u32 Seed = 0:
+ u32 Legacy = 0:
+ noticed u32 LegacyKind[] (feed(Legacy):)
+ status Checksums = dead:
+ u32 InodeSeed = 0:
+ u64 Bytes = 0:
+ u32 Entries = 0:
+ status Limited = dead:
+ u32 SkipEntries = 0: status NextPage = dead:
+ noticed status HasNextPage[] (feed(NextPage):)
+ u32 PreviewBytes = 0:
+ status MoreText = dead:
+
+ status CanSave = dead:
+ silent usize NativeWrite[u32 Op,u32 Start,u32 Sectors,u32 Directory,usize Name,u32 NameBytes,usize Data,u32 Size,u32 Replace] import[zos_ext_write_in]:
+ noticed status Writable[] (
+  feed(CanSave and DirectoryInode <= PerGroup and Function.call(Storage.Block:Io:Writable [])):
+ )
+ noticed status Save[usize Name,u32 NameBytes,usize Data,u32 Size,status Replace] (
+  if[not Function.call(Storage.Ext:Volume:Writable [])] (feed(dead):) else()
+  u32 Flag = 0:
+  if[Replace] (Flag = 1:) else()
+  feed(Function.call(Storage.Ext:Volume:NativeWrite [1,Base,Length,DirectoryInode,Name,NameBytes,Data,Size,Flag]) != 0):
+ )
+
+ silent u32 Word[usize A] (feed(u32(Kernel.memory.read8(A)) + u32(Kernel.memory.read8(A + 1)) * 256):)
+ silent u32 Dword[usize A] (feed(Function.call(Storage.Ext:Volume:Word [A]) + Function.call(Storage.Ext:Volume:Word [A + 2]) * 65536):)
+
+ // Metadata checksums use the uncomplemented Castagnoli rolling state.
+ silent u32 ByteCrc[u32 State, u8 B] (
+  State = Kernel.bits.xor(State, u32(B)):
+  u32 I = 0:
+  loop (
+   if[I >= 8] (loop.end:) else()
+   u32 Low = Kernel.bits.and(State, 1):
+   State = Kernel.bits.shiftRight(State, 1):
+   if[Low == 1] (State = Kernel.bits.xor(State, 0x82f63b78):) else()
+   I = I + 1:
+  )
+  feed(State):
+ )
+ silent u32 NumberCrc[u32 State, u32 N] (
+  u32 I = 0:
+  loop (
+   if[I >= 4] (loop.end:) else()
+   State = Function.call(Storage.Ext:Volume:ByteCrc [State, u8(N)]):
+   N = Kernel.bits.shiftRight(N, 8):
+   I = I + 1:
+  )
+  feed(State):
+ )
+ silent u32 Crc[u32 State, usize A, usize N] (
+  usize I = 0:
+  loop (
+   if[I >= N] (loop.end:) else()
+   State = Function.call(Storage.Ext:Volume:ByteCrc [State, Kernel.memory.read8(A + I)]):
+   I = I + 1:
+  )
+  feed(State):
+ )
+
+ silent status Read[u32 Block] (
+  if[Block >= Blocks] (feed(dead):) else()
+  u32 Sectors = BlockSize / 512:
+  u32 Start = Base + Block * Sectors:
+  u32 I = 0:
+  loop (
+   if[I >= Sectors] (loop.end:) else()
+   if[not Function.call(Storage.Block:Media:ReadSector [Start + I, Page + usize(I) * 512])] (feed(dead):) else()
+   I = I + 1:
+  )
+  feed(alive):
+ )
+
+ silent status Super[] (
+  if[Length <= 3] (feed(dead):) else()
+  if[not Function.call(Storage.Block:Media:ReadSector [Base + 2, Page])] (feed(dead):) else()
+  if[Function.call(Storage.Ext:Volume:Word [V + 56]) != 0xef53] (feed(dead):) else()
+  if[not Function.call(Storage.Block:Media:ReadSector [Base + 3, Page + 512])] (feed(dead):) else()
+  if[Function.call(Storage.Ext:Volume:Word [V + 58]) != 1 or Function.call(Storage.Ext:Volume:Dword [V + 76]) != 1] (feed(dead):) else()
+  u32 Inc = Function.call(Storage.Ext:Volume:Dword [V + 96]):
+  u32 Ro = Function.call(Storage.Ext:Volume:Dword [V + 100]):
+  // FILETYPE, EXTENTS, 64BIT, FLEX_BG, CSUM_SEED. No journal replay,
+  // meta_bg, encryption, inline data, snapshots, or bigalloc handling.
+  Legacy = 0:
+  if[Kernel.bits.and(Inc, 0x40) == 0] (
+   // Plain ext2/ext3 descriptors with FILETYPE, without metadata checksums,
+   // recovery flags, indexed root data or non-standard group layouts.
+   u32 Compat = Function.call(Storage.Ext:Volume:Dword [V + 92]):
+   if[Inc != 2 or Kernel.bits.and(Ro,Kernel.bits.not(u32(3))) != 0 or
+      Kernel.bits.and(Compat,Kernel.bits.not(u32(0x3c))) != 0] (feed(dead):) else()
+   Legacy = 2:
+   if[Kernel.bits.and(Compat,4) != 0] (Legacy = 3:) else()
+  ) else if[Kernel.bits.and(Inc, Kernel.bits.not(u32(0x22c2))) != 0 or Kernel.bits.and(Inc, 0x42) != 0x42] (feed(dead):) else()
+  if[Kernel.bits.and(Ro, Kernel.bits.not(u32(0x146b))) != 0] (feed(dead):) else()
+  if[Function.call(Storage.Ext:Volume:Dword [V + 232]) != 0] (feed(dead):) else()
+  Checksums = Kernel.bits.and(Ro, 0x400) != 0:
+  if[Checksums] (
+   if[Kernel.memory.read8(V + 373) != 1] (feed(dead):) else()
+   if[Function.call(Storage.Ext:Volume:Crc [0xffffffff, V, 1020]) != Function.call(Storage.Ext:Volume:Dword [V + 1020])] (feed(dead):) else()
+   Seed = Function.call(Storage.Ext:Volume:Crc [0xffffffff, V + 104, 16]):
+   if[Kernel.bits.and(Inc, 0x2000) != 0] (Seed = Function.call(Storage.Ext:Volume:Dword [V + 624]):) else()
+  ) else()
+  u32 Log = Function.call(Storage.Ext:Volume:Dword [V + 24]):
+  if[Log > 2 or Function.call(Storage.Ext:Volume:Dword [V + 28]) != Log] (feed(dead):) else()
+  BlockSize = Kernel.bits.shiftLeft(u32(1024), usize(Log)):
+  Blocks = Function.call(Storage.Ext:Volume:Dword [V + 4]):
+  First = Function.call(Storage.Ext:Volume:Dword [V + 20]):
+  if[(Log == 0 and First != 1) or (Log != 0 and First != 0)] (feed(dead):) else()
+  if[Blocks <= First or u64(Blocks) * (BlockSize / 512) > u64(Length)] (feed(dead):) else()
+  DescriptorSize = 32:
+  if[Kernel.bits.and(Inc, 0x80) != 0] (
+   if[Function.call(Storage.Ext:Volume:Dword [V + 336]) != 0] (feed(dead):) else()
+   DescriptorSize = Function.call(Storage.Ext:Volume:Word [V + 254]):
+   if[DescriptorSize != 64] (feed(dead):) else()
+  ) else()
+  u32 BlocksPerGroup = Function.call(Storage.Ext:Volume:Dword [V + 32]):
+  PerGroup = Function.call(Storage.Ext:Volume:Dword [V + 40]):
+  Inodes = Function.call(Storage.Ext:Volume:Dword [V]):
+  InodeSize = Function.call(Storage.Ext:Volume:Word [V + 88]):
+  if[InodeSize < 128 or InodeSize > BlockSize or Kernel.bits.and(InodeSize, InodeSize - 1) != 0] (feed(dead):) else()
+  if[BlocksPerGroup == 0 or BlocksPerGroup > BlockSize * 8 or PerGroup == 0 or PerGroup > BlockSize * 8] (feed(dead):) else()
+  Groups = u32((u64(Blocks) - First + BlocksPerGroup - 1) / BlocksPerGroup):
+  if[Inodes < 2 or Inodes != u64(Groups) * PerGroup] (feed(dead):) else()
+  feed(alive):
+ )
+
+ silent status Inode[u32 Number, u32 Type] (
+  if[Number == 0 or Number > Inodes] (feed(dead):) else()
+  u32 Group = (Number - 1) / PerGroup:
+  u64 Gd = u64(Group) * DescriptorSize:
+  u64 GDblock = u64(First) + 1 + Gd / BlockSize:
+  if[GDblock >= u64(Blocks)] (feed(dead):) else()
+  if[not Function.call(Storage.Ext:Volume:Read [u32(GDblock)])] (feed(dead):) else()
+  usize D = V + usize(Gd % BlockSize):
+  if[Checksums] (
+   u16 Saved = Kernel.memory.read16(D + 30):
+   Kernel.memory.write16(D + 30, 0):
+   u32 Gcrc = Function.call(Storage.Ext:Volume:NumberCrc [Seed, Group]):
+   if[u16(Function.call(Storage.Ext:Volume:Crc [Gcrc, D, usize(DescriptorSize)])) != Saved] (feed(dead):) else()
+  ) else()
+  if[DescriptorSize == 64 and Function.call(Storage.Ext:Volume:Dword [D + 40]) != 0] (feed(dead):) else()
+  u32 Table = Function.call(Storage.Ext:Volume:Dword [D + 8]):
+  u64 Offset = u64((Number - 1) % PerGroup) * InodeSize:
+  u64 B = u64(Table) + Offset / BlockSize:
+  if[Table <= First or B >= u64(Blocks)] (feed(dead):) else()
+  if[not Function.call(Storage.Ext:Volume:Read [u32(B)])] (feed(dead):) else()
+  usize A = V + usize(Offset % BlockSize):
+  if[Kernel.bits.and(Function.call(Storage.Ext:Volume:Word [A]), 0xf000) != Type] (feed(dead):) else()
+  if[Function.call(Storage.Ext:Volume:Word [A + 26]) == 0 or Function.call(Storage.Ext:Volume:Dword [A + 20]) != 0] (feed(dead):) else()
+  if[Checksums] (
+   u32 Icrc = Function.call(Storage.Ext:Volume:NumberCrc [Seed, Number]):
+   InodeSeed = Function.call(Storage.Ext:Volume:Crc [Icrc, A + 100, 4]):
+   u32 Stored = Function.call(Storage.Ext:Volume:Word [A + 124]):
+   Kernel.memory.write16(A + 124, 0):
+   u32 Mask = 0xffff:
+   if[InodeSize > 128] (
+    u32 Extra = Function.call(Storage.Ext:Volume:Word [A + 128]):
+    if[Extra > InodeSize - 128] (feed(dead):) else()
+    if[Extra >= 4] (
+     Stored = Stored + Function.call(Storage.Ext:Volume:Word [A + 130]) * 65536:
+     Kernel.memory.write16(A + 130, 0):
+     Mask = 0xffffffff:
+    ) else()
+   ) else()
+   if[Kernel.bits.and(Function.call(Storage.Ext:Volume:Crc [InodeSeed, A, usize(InodeSize)]), Mask) != Stored] (feed(dead):) else()
+  ) else()
+  u32 Flags = Function.call(Storage.Ext:Volume:Dword [A + 32]):
+  // Reject indexed directories, compressed/encrypted/inline and verity data.
+  u32 Expected = 0x80000:
+  if[Legacy != 0] (Expected = 0:) else()
+  if[Kernel.bits.and(Flags, 0x10181804) != Expected] (feed(dead):) else()
+  Bytes = u64(Function.call(Storage.Ext:Volume:Dword [A + 4])) + u64(Function.call(Storage.Ext:Volume:Dword [A + 108])) * 4294967296:
+  if[Bytes > u64(Blocks) * BlockSize] (feed(dead):) else()
+  usize I = 0:
+  loop (
+   if[I >= 60] (loop.end:) else()
+   Kernel.memory.write8(V + 4096 + I, Kernel.memory.read8(A + 40 + I)):
+   I = I + 1:
+  )
+  feed(alive):
+ )
+
+ // A mapped block is below Blocks. 0 means invalid metadata or I/O failure.
+ // 0xffffffff denotes a validated sparse hole or an unwritten extent.
+ silent u32 Map[u32 Logical] (
+  usize H = V + 4096:
+  if[Legacy != 0] (
+   u32 N = BlockSize / 4:
+   u32 B = 0:
+   if[Logical < 12] (
+    B = Function.call(Storage.Ext:Volume:Dword [H + usize(Logical)*4]):
+   ) else (
+    u32 I = Logical - 12:
+    if[I < N] (
+     B = Function.call(Storage.Ext:Volume:Dword [H + 48]):
+    ) else (
+     I = I - N:
+     if[u64(I) >= u64(N)*N] (feed(0):) else()
+     B = Function.call(Storage.Ext:Volume:Dword [H + 52]):
+     if[B == 0] (feed(0xffffffff):) else()
+     if[B <= First or not Function.call(Storage.Ext:Volume:Read [B])] (feed(0):) else()
+     B = Function.call(Storage.Ext:Volume:Dword [V + usize(I / N)*4]):
+     I = I % N:
+    )
+    if[B == 0] (feed(0xffffffff):) else()
+    if[B <= First or not Function.call(Storage.Ext:Volume:Read [B])] (feed(0):) else()
+    B = Function.call(Storage.Ext:Volume:Dword [V + usize(I)*4]):
+   )
+   if[B == 0] (feed(0xffffffff):) else()
+   if[B <= First or B >= Blocks] (feed(0):) else()
+   feed(B):
+  ) else()
+  u32 Depth = Function.call(Storage.Ext:Volume:Word [H + 6]):
+  if[Depth > 5] (feed(0):) else()
+  u32 Capacity = 4:
+  u64 Low = 0: u64 High = 4294967296:
+  loop (
+   u32 Count = Function.call(Storage.Ext:Volume:Word [H + 2]):
+   if[Function.call(Storage.Ext:Volume:Word [H]) != 0xf30a or Function.call(Storage.Ext:Volume:Word [H+4]) != Capacity or
+      Function.call(Storage.Ext:Volume:Word [H+6]) != Depth or Count > Capacity] (feed(0):) else()
+   if[Count == 0] (
+    if[Depth == 0 and H == V+4096] (feed(0xffffffff):) else()
+    feed(0):
+   ) else()
+   u32 Result = 0:
+   u64 End = Low: u64 ChildLow = Low: u64 ChildHigh = High:
+   u32 I = 0:
+   loop (
+    if[I >= Count] (loop.end:) else()
+    usize E = H + 12 + usize(I) * 12:
+    u32 Begin = Function.call(Storage.Ext:Volume:Dword [E]):
+    if[u64(Begin) < End or u64(Begin) >= High] (feed(0):) else()
+    if[Depth == 0] (
+     u32 Run = Function.call(Storage.Ext:Volume:Word [E + 4]):
+     u32 Disk = Function.call(Storage.Ext:Volume:Dword [E + 8]):
+     if[Function.call(Storage.Ext:Volume:Word [E + 6]) != 0 or Disk <= First or Run == 0] (feed(0):) else()
+     status Unwritten = Run > 32768:
+     if[Unwritten] (Run = Run - 32768:) else()
+     End = u64(Begin) + Run:
+     if[u64(Disk) + Run > u64(Blocks) or End > High] (feed(0):) else()
+     if[Logical >= Begin and u64(Logical) < End] (
+      if[Unwritten] (Result = 0xffffffff:) else(Result = Disk + (Logical - Begin):)
+     ) else()
+    ) else (
+     u32 Child = Function.call(Storage.Ext:Volume:Dword [E+4]):
+     if[Function.call(Storage.Ext:Volume:Word [E+8]) != 0 or Child <= First or Child >= Blocks] (feed(0):) else()
+     End = u64(Begin) + 1:
+     if[Begin <= Logical] (Result = Child: ChildLow = u64(Begin):) else if[u64(Begin) < ChildHigh] (ChildHigh = u64(Begin):) else()
+    )
+    I = I + 1:
+   )
+   if[Result == 0] (feed(0xffffffff):) else()
+   if[Depth == 0] (feed(Result):) else()
+   if[not Function.call(Storage.Ext:Volume:Read [Result])] (feed(0):) else()
+   H = V: Capacity = (BlockSize-12)/12: Depth = Depth-1:
+   Low = ChildLow: High = ChildHigh:
+   if[Checksums] (
+    usize Tail = 12 + usize(Capacity)*12:
+    if[Function.call(Storage.Ext:Volume:Crc [InodeSeed,V,Tail]) != Function.call(Storage.Ext:Volume:Dword [V+Tail])] (feed(0):) else()
+   ) else()
+  )
+  feed(0):
+ )
+
+ silent status ParseDirectory[] (
+  u32 Stop = BlockSize:
+  if[Checksums] (
+   usize Tail = V + BlockSize - 12:
+   if[Function.call(Storage.Ext:Volume:Dword [Tail]) != 0 or Function.call(Storage.Ext:Volume:Dword [Tail + 4]) != 0xde00000c] (feed(dead):) else()
+   if[Function.call(Storage.Ext:Volume:Crc [InodeSeed, V, usize(BlockSize - 12)]) != Function.call(Storage.Ext:Volume:Dword [Tail + 8])] (feed(dead):) else()
+   Stop = Stop - 12:
+  ) else()
+  u32 I = 0:
+  loop (
+   if[I == Stop] (loop.end:) else()
+   if[Stop - I < 8] (feed(dead):) else()
+   usize D = V + I:
+   u32 Number = Function.call(Storage.Ext:Volume:Dword [D]):
+   u32 Record = Function.call(Storage.Ext:Volume:Word [D + 4]):
+   u32 N = Kernel.memory.read8(D + 6):
+   u8 Kind = Kernel.memory.read8(D + 7):
+   if[Record < 8 or Record > Stop - I or Record % 4 != 0 or N > Record - 8] (feed(dead):) else()
+   I = I + Record:
+   if[Number == 0] (continue:) else()
+   if[Number > Inodes or N == 0 or Kind > 7] (feed(dead):) else()
+   usize Name = D + 8:
+   if[N == 1 and Kernel.memory.read8(Name) == 46] (continue:) else()
+   if[N == 2 and Kernel.memory.read8(Name) == 46 and Kernel.memory.read8(Name + 1) == 46] (continue:) else()
+   if[SkipEntries != 0] (SkipEntries = SkipEntries - 1: continue:) else()
+   if[Entries >= 64] (Limited = alive: NextPage = alive: feed(alive):) else()
+   usize Dest = V + 8192 + usize(Entries) * 64:
+   Kernel.memory.write32(Dest, Number):
+   Kernel.memory.write8(Dest + 4, Kind):
+   Kernel.memory.write8(Dest + 5, 0):
+   Kernel.memory.write8(Dest + 52, 1):
+   if[N > 44] (Kernel.memory.write8(Dest + 52, 0):) else()
+   Kernel.memory.write8(Dest + 7, 0):
+   if[Kind == 1] (Kernel.memory.write8(Dest + 7, Function.call(Storage.Text:Ascii:PackageKind [Name, N])):) else()
+   if[Kind == 1 and N > 4] (
+    usize Suffix = Name + N - 4:
+    if[Kernel.memory.read8(Suffix) == 46 and Kernel.bits.or(Kernel.memory.read8(Suffix + 1), 32) == 116 and
+       Kernel.bits.or(Kernel.memory.read8(Suffix + 2), 32) == 120 and Kernel.bits.or(Kernel.memory.read8(Suffix + 3), 32) == 116] (
+     Kernel.memory.write8(Dest + 5, 1):
+    ) else()
+   ) else()
+   u32 Chars = N:
+   if[Chars > 44] (Chars = 44:) else()
+   usize K = 0:
+   loop (
+    if[K >= usize(N)] (loop.end:) else()
+    u8 C = Kernel.memory.read8(Name + K):
+    if[C == 0 or C == 47] (feed(dead):) else()
+    if[K < usize(Chars)] (
+     if[C < 32 or C > 126] (C = 63: Kernel.memory.write8(Dest + 52,0):) else()
+     if[N > 44 and K >= 41] (C = 46:) else()
+     Kernel.memory.write8(Dest + 8 + K, C):
+    ) else()
+    K = K + 1:
+   )
+   Kernel.memory.write8(Dest + 6, u8(Chars)):
+   Entries = Entries + 1:
+  )
+  feed(alive):
+ )
+
+ u32 DirectoryInode = 2:
+ noticed u64 FolderKey[u32 Index] (
+  if[not Function.call(Storage.Ext:Volume:IsDirectory [Index])] (feed(0):) else()
+  feed(u64(Kernel.memory.read32(V + 8192 + usize(Index)*64))):
+ )
+ noticed status ListFolder[u64 Key] (
+  feed(Function.call(Storage.Ext:Volume:ListPage [Key,0])):
+ )
+ noticed status ListPage[u64 Key,u32 OffsetEntries] (
+  SkipEntries = OffsetEntries: NextPage = dead:
+  u32 Number = u32(Key):
+  if[Number == 0] (Number = 2:) else()
+  DirectoryInode = Number: Entries = 0: Limited = dead:
+  if[not Function.call(Storage.Ext:Volume:Inode [Number, 0x4000])] (feed(dead):) else()
+  if[Bytes == 0 or Bytes % BlockSize != 0] (feed(dead):) else()
+  u32 Total = u32(Bytes / BlockSize):
+  u32 L = 0:
+  loop (
+   if[L >= Total] (loop.end:) else()
+   if[L >= 64] (Limited = alive: loop.end:) else()
+   u32 B = Function.call(Storage.Ext:Volume:Map [L]):
+   if[B == 0] (feed(dead):) else()
+   if[not Function.call(Storage.Ext:Volume:Read [B])] (feed(dead):) else()
+   if[not Function.call(Storage.Ext:Volume:ParseDirectory [])] (feed(dead):) else()
+   if[Limited] (loop.end:) else()
+   L = L + 1:
+  )
+  feed(alive):
+ )
+ noticed status Mount[u32 Start, u32 Sectors] (
+  Entries = 0:
+  Limited = dead:
+  PreviewBytes = 0:
+  MoreText = dead:
+  CanSave = dead:
+  Base = Start:
+  Length = Sectors:
+  if[Page == 0] (
+   Page = Function.call(Memory:Dma:Allocate [12288, 4096]):
+   if[Page == 0] (feed(dead):) else()
+   V = Function.call(Memory:Dma:Virtual [Page]):
+  ) else()
+  if[not Function.call(Storage.Ext:Volume:Super [])] (feed(dead):) else()
+  if[not Function.call(Storage.Ext:Volume:ListFolder [0])] (feed(dead):) else()
+  if[Function.call(Storage.Block:Io:Writable [])] (
+   CanSave = Function.call(Storage.Ext:Volume:NativeWrite [0,Base,Length,2,0,0,0,0,0]) != 0:
+  ) else()
+  feed(alive):
+ )
+
+ noticed status ExactName[u32 Index] (
+  if[Index >= Entries] (feed(dead):) else()
+  feed(Kernel.memory.read8(V + 8192 + usize(Index)*64 + 52) != 0):
+ )
+ noticed u32 Count[] (feed(Entries):)
+ noticed status Truncated[] (feed(Limited):)
+ noticed status IsDirectory[u32 Index] (
+  if[Index >= Entries] (feed(dead):) else()
+  feed(Kernel.memory.read8(V + 8192 + usize(Index) * 64 + 4) == 2):
+ )
+ noticed u8 PackageKind[u32 Index] (
+  if[Index >= Entries] (feed(0):) else()
+  feed(Kernel.memory.read8(V + 8192 + usize(Index) * 64 + 7)):
+ )
+ noticed u64 PackagePrefix[u32 Index, usize Destination, u32 Limit] (
+  feed(Function.call(Storage.Ext:Volume:ReadPrefix [Index,Function.call(Memory:Dma:Virtual [Destination]),Limit])):
+ )
+ noticed u64 ReadPrefix[u32 Index, usize Destination, u32 Limit] (
+  if[Destination == 0 or Limit == 0 or Limit > 4194816 or Function.call(Storage.Ext:Volume:PackageKind [Index]) == 0] (feed(0):) else()
+  u32 Number = Kernel.memory.read32(V + 8192 + usize(Index) * 64):
+  if[not Function.call(Storage.Ext:Volume:Inode [Number, 0x8000])] (feed(0):) else()
+  u32 Size = Limit:
+  if[Bytes < u64(Size)] (Size = u32(Bytes):) else()
+  u32 Offset = 0:
+  loop (
+   if[Offset >= Size] (feed(Bytes):) else()
+   u32 B = Function.call(Storage.Ext:Volume:Map [Offset / BlockSize]):
+   if[B == 0] (feed(0):) else()
+   u32 BlockEnd = Offset + BlockSize:
+   if[B == 0xffffffff] (
+    loop (
+     if[Offset >= BlockEnd or Offset >= Size] (loop.end:) else()
+     Kernel.memory.write8(Destination + usize(Offset),0):
+     Offset = Offset + 1:
+    )
+   ) else (
+    u32 Lba = Base + B * (BlockSize / 512):
+    loop (
+     if[Offset >= BlockEnd or Offset >= Size] (loop.end:) else()
+     if[not Function.call(Storage.Block:Io:Transfer [0,Lba,Destination + usize(Offset)])] (feed(0):) else()
+     Offset = Offset + 512: Lba = Lba + 1:
+    )
+   )
+  )
+  feed(0):
+ )
+ noticed u32 ReadPackage[u32 Index, usize Destination, u32 Capacity] (
+  if[Function.call(Storage.Ext:Volume:PackageKind [Index]) == 0] (feed(0):) else()
+  u32 Number = Kernel.memory.read32(V + 8192 + usize(Index) * 64):
+  if[not Function.call(Storage.Ext:Volume:Inode [Number, 0x8000]) or Bytes > u64(Capacity)] (feed(0):) else()
+  feed(u32(Function.call(Storage.Ext:Volume:PackagePrefix [Index,Destination,u32(Bytes)]))):
+ )
+ noticed status IsText[u32 Index] (
+  if[Index >= Entries] (feed(dead):) else()
+  feed(Kernel.memory.read8(V + 8192 + usize(Index) * 64 + 5) == 1):
+ )
+ noticed u8 NameChar[u32 Index, u32 Column] (
+  if[Index >= Entries] (feed(0):) else()
+  usize A = V + 8192 + usize(Index) * 64:
+  if[Column >= u32(Kernel.memory.read8(A + 6))] (feed(0):) else()
+  feed(Kernel.memory.read8(A + 8 + Column)):
+ )
+ noticed brain DrawName[u32 Index, usize X, usize Y, u32 Color, usize Scale] (
+  if[Scale == 0] (feed:) else()
+  usize Right = Kernel.boot.framebufferWidth():
+  if[X >= Right or Right - X <= 106] (feed:) else()
+  usize Fit = (Right - X - 106) / 6 / Scale:
+  u32 Column = 0:
+  loop (
+   if[usize(Column) >= Fit] (feed:) else()
+   u8 C = Function.call(Storage.Ext:Volume:NameChar [Index, Column]):
+   if[C == 0] (loop.end:) else()
+   Function.call(Storage.Text:Ascii:DrawGlyph [C, X + usize(Column) * 6 * Scale, Y, Color, Scale]):
+   Column = Column + 1:
+  )
+ )
+ noticed u32 PreviewSize[] (feed(PreviewBytes):)
+ noticed status PreviewClipped[] (feed(MoreText):)
+ silent status ReadData[u32 Logical] (
+  u32 B = Function.call(Storage.Ext:Volume:Map [Logical]):
+  if[B == 0] (feed(dead):) else()
+  if[B != 0xffffffff] (feed(Function.call(Storage.Ext:Volume:Read [B])):) else()
+  u32 K = 0:
+  loop (
+   if[K >= BlockSize] (feed(alive):) else()
+   Kernel.memory.write8(V + usize(K),0):
+   K = K + 1:
+  )
+  feed(dead):
+ )
+ noticed status OpenText[u32 Index] (
+  PreviewBytes = 0:
+  MoreText = dead:
+  if[not Function.call(Storage.Ext:Volume:IsText [Index])] (feed(dead):) else()
+  u32 Number = Kernel.memory.read32(V + 8192 + usize(Index) * 64):
+  if[not Function.call(Storage.Ext:Volume:Inode [Number, 0x8000])] (feed(dead):) else()
+  if[Bytes == 0] (feed(alive):) else()
+  if[not Function.call(Storage.Ext:Volume:ReadData [0])] (feed(dead):) else()
+  if[Bytes > 240] (PreviewBytes = 240: MoreText = alive:) else(PreviewBytes = u32(Bytes):)
+  usize I = 0:
+  loop (
+   if[I >= usize(PreviewBytes)] (loop.end:) else()
+   Kernel.memory.write8(V + 4608 + I, Kernel.memory.read8(V + I)):
+   I = I + 1:
+  )
+  feed(alive):
+ )
+ noticed brain DrawPreview[usize X, usize Y, u32 Color, u32 Size, u32 Width, u32 Rows] (
+  Function.call(Storage.Text:Ascii:Preview [V + 4608, PreviewBytes, X, Y, Color, Size, Width, Rows]):
+ )
+
+ noticed u32 ReadTextInto[u32 Index,usize Destination,u32 Capacity] (
+  if[not Function.call(Storage.Ext:Volume:IsText [Index])] (feed(0xffffffff):) else()
+  feed(Function.call(Storage.Ext:Volume:ReadInto [Index,Destination,Capacity])):
+ )
+ noticed u64 LogicalBytes[u32 Index] (
+  if[Index >= Entries] (feed(0xffffffffffffffff):) else()
+  usize Entry = V + 8192 + usize(Index)*64:
+  u8 Kind = Kernel.memory.read8(Entry + 4):
+  // Do not follow symlinks or special files outside this directory tree.
+  if[Kind > 2] (feed(0):) else()
+  if[Kind != 1 or not Function.call(Storage.Ext:Volume:Inode [Kernel.memory.read32(Entry),0x8000])] (feed(0xffffffffffffffff):) else()
+  feed(Bytes):
+ )
+ noticed u32 FileSize[u32 Index] (
+  if[not Function.call(Storage.Ext:Volume:ExactName [Index]) or Function.call(Storage.Ext:Volume:IsDirectory [Index])] (feed(0xffffffff):) else()
+  u32 Number = Kernel.memory.read32(V + 8192 + usize(Index)*64):
+  if[not Function.call(Storage.Ext:Volume:Inode [Number,0x8000]) or Bytes > 0xffffffff] (feed(0xffffffff):) else()
+  feed(u32(Bytes)):
+ )
+ noticed u32 ReadInto[u32 Index,usize Destination,u32 Capacity] (
+  u32 Size = Function.call(Storage.Ext:Volume:FileSize [Index]):
+  if[Destination == 0 or Size == 0xffffffff or Size > Capacity] (feed(0xffffffff):) else()
+  u32 Offset = 0:
+  loop (
+   if[Offset >= Size] (feed(Size):) else()
+   if[not Function.call(Storage.Ext:Volume:ReadData [Offset / BlockSize])] (feed(0xffffffff):) else()
+   u32 Step = Size - Offset:
+   if[Step > BlockSize] (Step = BlockSize:) else()
+   u32 K = 0:
+   loop (
+    if[K >= Step] (loop.end:) else()
+    Kernel.memory.write8(Destination + usize(Offset + K),Kernel.memory.read8(V + usize(K))):
+    K = K + 1:
+   )
+   Offset = Offset + Step:
+  )
+  feed(0xffffffff):
+ )
+)

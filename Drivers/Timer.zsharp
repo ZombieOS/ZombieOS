@@ -1,0 +1,78 @@
+zsharp = type.script
+
+// The single-CPU QEMU idle path prepares this table with interrupts disabled.
+// The native entry stubs remain valid for the lifetime of the kernel.
+noticed room Timer[] (
+    record Gate[packed, align=16, size=16] (
+        u16 Low at 0:
+        u16 Selector at 2:
+        u8 Ist at 4:
+        u8 Flags at 5:
+        u16 Middle at 6:
+        u32 High at 8:
+        u32 Reserved at 12:
+    )
+    record Idtr[packed, size=10] (
+        u16 Limit at 0:
+        u64 Base at 2:
+    )
+    storage Gates[Gate, 256]:
+
+    silent brain SetGate[usize Vector, u16 Selector, usize Address] (
+        usize Slot = Kernel.slice.at(Gates, Vector):
+        Kernel.ram.write16(Slot + Kernel.layout.offsetOf(Gate.Low), u16(Address)):
+        Kernel.ram.write16(Slot + Kernel.layout.offsetOf(Gate.Selector), Selector):
+        Kernel.ram.write8(Slot + Kernel.layout.offsetOf(Gate.Ist), 0):
+        Kernel.ram.write8(Slot + Kernel.layout.offsetOf(Gate.Flags), 0x8e):
+        Kernel.ram.write16(Slot + Kernel.layout.offsetOf(Gate.Middle), u16(Kernel.bits.shiftRight(Address, 16))):
+        Kernel.ram.write32(Slot + Kernel.layout.offsetOf(Gate.High), u32(Kernel.bits.shiftRight(Address, 32))):
+        Kernel.ram.write32(Slot + Kernel.layout.offsetOf(Gate.Reserved), 0):
+    )
+
+    // Fill the caller's packed LIDT operand after every gate is valid.
+    noticed brain Prepare[buffer Descriptor, u16 Selector, usize Fault, usize Tick, usize Spurious7, usize Spurious15] export[zos_irq_prepare] (
+        usize Vector = 0:
+        loop (
+            if[Vector == 256] (loop.end:) else()
+            Function.call(Drivers.Timer:Timer:SetGate [Vector, Selector, Fault]):
+            Vector = Vector + 1:
+        )
+        Function.call(Drivers.Timer:Timer:SetGate [0x20, Selector, Tick]):
+        Function.call(Drivers.Timer:Timer:SetGate [0x27, Selector, Spurious7]):
+        Function.call(Drivers.Timer:Timer:SetGate [0x2f, Selector, Spurious15]):
+        Kernel.ram.write16(Descriptor + Kernel.layout.offsetOf(Idtr.Limit), u16(Vector * Kernel.layout.sizeOf(Gate) - 1)):
+        Kernel.ram.write64(Descriptor + Kernel.layout.offsetOf(Idtr.Base), u64(Kernel.memory.addressOf(Gates))):
+    )
+
+    silent brain Pic[u16 Port, u8 Value] (
+        Kernel.io.write8(Port, Value):
+        Kernel.io.write8(0x80, 0):
+    )
+
+    // Remap the two PICs to 0x20..0x2f. Only IRQ0 may wake the desktop.
+    // Mask it again if the native delivery check fails.
+    noticed brain Configure[status Enable] export[zos_irq_configure] (
+        if[not Enable] (
+            Function.call(Drivers.Timer:Timer:Pic [0x21, 0xff]):
+            feed:
+        ) else()
+        Function.call(Drivers.Timer:Timer:Pic [0x20, 0x11]):
+        Function.call(Drivers.Timer:Timer:Pic [0xa0, 0x11]):
+        Function.call(Drivers.Timer:Timer:Pic [0x21, 0x20]):
+        Function.call(Drivers.Timer:Timer:Pic [0xa1, 0x28]):
+        Function.call(Drivers.Timer:Timer:Pic [0x21, 4]):
+        Function.call(Drivers.Timer:Timer:Pic [0xa1, 2]):
+        Function.call(Drivers.Timer:Timer:Pic [0x21, 1]):
+        Function.call(Drivers.Timer:Timer:Pic [0xa1, 1]):
+        Function.call(Drivers.Timer:Timer:Pic [0xa1, 0xff]):
+        Function.call(Drivers.Timer:Timer:Pic [0x21, 0xfe]):
+    )
+
+    // PIT channel 0, one shot. The caller requests 2 ms probes or 16 ms frames.
+    noticed brain Arm[u32 Milliseconds] export[zos_irq_arm] (
+        u16 Ticks = u16((Milliseconds * 1193182 + 999) / 1000):
+        Kernel.io.write8(0x43, 0x30):
+        Kernel.io.write8(0x40, u8(Ticks)):
+        Kernel.io.write8(0x40, u8(Kernel.bits.shiftRight(Ticks, 8))):
+    )
+)

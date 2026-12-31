@@ -1,0 +1,199 @@
+zsharp = type.script
+
+// One folder and one replaceable document per package session. The runtime
+// supplies bounded host buffers. Filesystem code owns all block I/O.
+noticed room Files[] (
+ usize Sessions = 0: u32 Live = 0:
+ usize EntryBytes = 304:
+ u32 Missing = 0xffffffff:
+
+ silent status Legal[usize Name,u32 Length] (
+  if[Name == 0 or Length == 0 or Length > 255] (feed(dead):) else()
+  u32 I = 0:
+  loop (
+   if[I == Length] (loop.end:) else()
+   u8 C = Kernel.memory.read8(Name + usize(I)):
+   if[C < 32 or C == 127 or C == 47 or C == 92 or C == 58 or C == 42 or C == 63 or C == 34 or C == 60 or C == 62 or C == 124] (feed(dead):) else()
+   I = I + 1:
+  )
+  u8 Last = Kernel.memory.read8(Name + usize(Length - 1)):
+  feed(Last != 32 and Last != 46):
+ )
+ silent status Same[usize A,usize B,u32 Length] (
+  u32 I = 0:
+  loop (
+   if[I == Length] (feed(alive):) else()
+   if[Kernel.memory.read8(A + usize(I)) != Kernel.memory.read8(B + usize(I))] (feed(dead):) else()
+   I = I + 1:
+  )
+  feed(alive):
+ )
+ silent u32 Find[usize Name,u32 Length] (
+  u32 I = 0: u32 Count = Function.call(Storage.Explorer:Volume:Count []):
+  loop (
+   if[I >= Count] (feed(Missing):) else()
+   if[Function.call(Storage.Explorer:App:ExactName [I])] (
+    u32 N = 0:
+    loop (
+     if[N >= Length] (
+      if[Function.call(Storage.Explorer:Volume:NameChar [I,N]) == 0] (feed(I):) else()
+      loop.end:
+     ) else()
+     if[Function.call(Storage.Explorer:Volume:NameChar [I,N]) != Kernel.memory.read8(Name + usize(N))] (loop.end:) else()
+     N = N + 1:
+    )
+   ) else()
+   I = I + 1:
+  )
+  feed(Missing):
+ )
+ silent brain BindFolder[usize R] (
+  if[not Function.call(Storage.Explorer:Volume:Mounted [])] (Function.call(Storage.Explorer:Volume:Refresh []):) else()
+  if[Function.call(Storage.Explorer:Volume:Mounted [])] (
+   Kernel.memory.write32(R + 4,Function.call(Storage.Block:Media:SelectedPort [])):
+   Kernel.memory.write32(R + 8,Function.call(Storage.Block:Media:Revision [])):
+   Kernel.memory.write32(R + 12,Function.call(Storage.Explorer:Volume:PartitionNumber [])):
+   Kernel.memory.write64(R + 16,Function.call(Storage.Explorer:Volume:CurrentFolder [])):
+  ) else()
+ )
+ silent status Current[usize R] (
+  feed(Function.call(Storage.Explorer:Volume:Mounted []) and Function.call(Storage.Block:Io:Current []) and
+       Kernel.memory.read32(R + 4) == Function.call(Storage.Block:Media:SelectedPort []) and
+       Kernel.memory.read32(R + 8) == Function.call(Storage.Block:Media:Revision []) and
+       Kernel.memory.read32(R + 12) == Function.call(Storage.Explorer:Volume:PartitionNumber []) and
+       Kernel.memory.read64(R + 16) == Function.call(Storage.Explorer:Volume:CurrentFolder [])):
+ )
+ silent brain Remember[usize R,usize Name,u32 Len] (
+  u32 I = 0:
+  loop (
+   if[I == Len] (loop.end:) else()
+   Kernel.memory.write8(R + 48 + usize(I),Kernel.memory.read8(Name + usize(I))):
+   I = I + 1:
+  )
+  Kernel.memory.write32(R + 24,Len):
+ )
+ silent u32 Bind[usize R,u32 Index] (
+  Function.call(Apps.Documents:Files:BindFolder [R]):
+  if[Index == Missing] (feed(1):) else()
+  if[not Function.call(Apps.Documents:Files:Current [R]) or not Function.call(Storage.Explorer:App:ExactName [Index]) or Function.call(Storage.Explorer:Volume:IsPackage [Index]) or Function.call(Storage.Explorer:App:FileSize [Index]) > 1048576] (feed(0):) else()
+  u32 N = 0:
+  loop (
+   if[N == 255] (loop.end:) else()
+   u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [Index,N]):
+   if[Ch == 0] (loop.end:) else()
+   Kernel.memory.write8(R + 48 + usize(N),Ch): N = N + 1:
+  )
+  Kernel.memory.write32(R + 24,N):
+  feed(u32(N > 0)):
+ )
+ silent u64 Fingerprint[usize Data,u32 Bytes] (
+  u32 I = 0: u64 Value = 14695981039346656037:
+  loop (
+   if[I == Bytes] (feed(Value):) else()
+   Value = Kernel.bits.xor(Value,u64(Kernel.memory.read8(Data + usize(I)))) * u64(1099511628211):
+   I = I + 1:
+  )
+  feed(Value):
+ )
+ silent brain Snapshot[usize R,usize Data,u32 Bytes] (
+  Kernel.memory.write32(R + 28,Bytes):
+  Kernel.memory.write64(R + 32,Function.call(Apps.Documents:Files:Fingerprint [Data,Bytes])):
+  Kernel.memory.write32(R + 40,Function.call(Storage.Explorer:App:WriteRevision [])):
+  Kernel.memory.write32(R + 44,1):
+ )
+ // Recheck the file only when another writer has committed since this read.
+ silent status Unchanged[usize R,u32 Index] (
+  if[Kernel.memory.read32(R + 44) == 0] (feed(dead):) else()
+  if[Kernel.memory.read32(R + 40) == Function.call(Storage.Explorer:App:WriteRevision [])] (feed(alive):) else()
+  u32 Bytes = Function.call(Storage.Explorer:App:FileSize [Index]):
+  if[Bytes != Kernel.memory.read32(R + 28)] (feed(dead):) else()
+  if[Bytes == 0] (feed(alive):) else()
+  usize Copy = Function.call(Memory:Ram:Allocate [usize(Bytes)]):
+  if[Copy == 0] (feed(dead):) else()
+  status Matches = Function.call(Storage.Explorer:App:ReadFile [Index,Copy,Bytes]) == Bytes and
+                   Function.call(Apps.Documents:Files:Fingerprint [Copy,Bytes]) == Kernel.memory.read64(R + 32):
+  Function.call(Memory:Ram:WipeAndRelease [Copy]):
+  feed(Matches):
+ )
+ noticed u32 Io[u32 Op,u32 Session,u32 Index,usize Name,u32 Len,usize Data,u32 Bytes] export[zos_document_io] (
+  if[Session >= 8] (feed(Missing):) else()
+  if[Sessions == 0] (
+   if[Op == 0] (feed(1):) else if[Op != 1] (feed(Missing):) else()
+   Sessions = Function.call(Memory:Ram:Allocate [EntryBytes * 8]):
+   if[Sessions == 0] (feed(0):) else()
+  ) else()
+  usize R = Sessions + usize(Session) * EntryBytes:
+  if[Op == 0 or Op == 1] (
+   if[Kernel.memory.read32(R) != 0] (Live = Live - 1:) else()
+   usize Offset = 0:
+   loop (if[Offset >= EntryBytes] (loop.end:) else() Kernel.memory.write64(R + Offset,0): Offset = Offset + 8:)
+   if[Op == 1] (
+    Kernel.memory.write32(R,1): Live = Live + 1:
+    feed(Function.call(Apps.Documents:Files:Bind [R,Index])):
+   ) else()
+   if[Live == 0] (Function.call(Memory:Ram:WipeAndRelease [Sessions]): Sessions = 0:) else()
+   feed(1):
+  ) else()
+  if[Kernel.memory.read32(R) == 0] (feed(Missing):) else()
+  u32 CurrentLen = Kernel.memory.read32(R + 24):
+  if[Op == 3] (
+   if[Data == 0 or Bytes <= CurrentLen] (feed(Missing):) else()
+   u32 I = 0:
+   loop (if[I == CurrentLen] (loop.end:) else() Kernel.memory.write8(Data + usize(I),Kernel.memory.read8(R + 48 + usize(I))): I = I + 1:)
+   Kernel.memory.write8(Data + usize(CurrentLen),0): feed(CurrentLen):
+  ) else()
+  if[Len == 0] (Name = R + 48: Len = CurrentLen:) else()
+  u32 Failure = Missing:
+  if[Op == 5 or Op == 6] (Failure = 0:) else()
+  if[not Function.call(Apps.Documents:Files:Legal [Name,Len])] (feed(Failure):) else()
+  if[Op == 5] (Function.call(Drivers.Usb:Devices:Refresh []):) else()
+  if[Kernel.memory.read32(R + 4) == 0] (Function.call(Apps.Documents:Files:BindFolder [R]):) else()
+  if[Function.call(Apps.Documents:Files:Current [R])] (
+   feed(Function.call(Apps.Documents:Files:Access [Op,R,Name,Len,Data,Bytes])):
+  ) else()
+  // FileOS may have navigated elsewhere while this window stayed open.
+  // Use its original directory for the operation, then restore the visible one.
+  u32 Disk = Kernel.memory.read32(R + 4): u32 Volume = Kernel.memory.read32(R + 12):
+  if[Disk == 0 or Volume == 0] (feed(Failure):) else()
+  u32 Result = Failure:
+  if[Function.call(Storage.Explorer:Volume:Borrow [Disk,Volume - 1,alive]) and
+     Disk == Function.call(Storage.Block:Media:SelectedPort []) and
+     Volume == Function.call(Storage.Explorer:Volume:PartitionNumber []) and
+     Kernel.memory.read32(R + 8) == Function.call(Storage.Block:Media:Revision []) and
+     Function.call(Storage.Explorer:Volume:ListFolder [Kernel.memory.read64(R + 16)])] (
+   Result = Function.call(Apps.Documents:Files:Access [Op,R,Name,Len,Data,Bytes]):
+  ) else()
+  Function.call(Storage.Explorer:Volume:ReturnBorrow [dead]):
+  feed(Result):
+ )
+ silent u32 Access[u32 Op,usize R,usize Name,u32 Len,usize Data,u32 Bytes] (
+  u32 File = Function.call(Apps.Documents:Files:Find [Name,Len]):
+  if[Op == 2 or Op == 4] (
+   if[File == Missing or Function.call(Storage.Explorer:Volume:IsPackage [File])] (feed(Missing):) else()
+   u32 Size = Function.call(Storage.Explorer:App:FileSize [File]):
+   if[Size > 1048576] (feed(Missing):) else()
+   if[Op == 2] (feed(Size):) else()
+   if[Size > Bytes or Function.call(Storage.Explorer:App:ReadFile [File,Data,Bytes]) != Size] (feed(Missing):) else()
+   feed(Size):
+  ) else if[Op == 6] (
+   if[File == Missing or Bytes > 1048576 or (Bytes != 0 and Data == 0)] (feed(0):) else()
+   Function.call(Apps.Documents:Files:Remember [R,Name,Len]):
+   Function.call(Apps.Documents:Files:Snapshot [R,Data,Bytes]):
+   feed(1):
+  ) else if[Op == 5] (
+   if[Bytes > 1048576 or (Bytes != 0 and Data == 0)] (feed(0):) else()
+   status Replace = Kernel.memory.read32(R + 24) == Len and Function.call(Apps.Documents:Files:Same [Name,R + 48,Len]):
+   status Ok = dead:
+   if[Replace] (
+    if[File == Missing or not Function.call(Apps.Documents:Files:Unchanged [R,File])] (feed(0):) else()
+    Ok = Function.call(Storage.Explorer:App:Replace [File,Data,Bytes]):
+   ) else if[File == Missing] (Ok = Function.call(Storage.Explorer:App:Create [Name,Len,Data,Bytes]):) else()
+   if[not Ok] (feed(0):) else()
+   Function.call(Apps.Documents:Files:Remember [R,Name,Len]):
+   Function.call(Apps.Documents:Files:Snapshot [R,Data,Bytes]):
+   Function.call(Storage.Explorer:Volume:ReloadFolder []):
+   feed(1):
+  ) else()
+  feed(Missing):
+ )
+)

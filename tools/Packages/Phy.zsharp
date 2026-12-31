@@ -1,0 +1,168 @@
+zsharp = type.script
+
+// Extract just the PCIe cut-B tables and registers used by the ZombieOS driver.
+noticed room Phy[] (
+ import ZSharp.CLI():
+ import ZSharp.Crypto():
+
+ silent text Header = "/* SPDX-License-Identifier: BSD-3-Clause\n * Copyright (c) 2022-2023 Realtek Corporation.\n * Generated from Linux v6.15 rtw8851b_table.c by tools/Packages/Phy.zsharp. */\n":
+
+ silent text Verified[text Root, text File, text Digest] (
+  text Raw = FS.readText(Path.join(Root, File)):
+  if[Crypto.sha256(Raw) != Digest] (
+   CLI.error("Unexpected Linux v6.15 source file " + File):
+   CLI.exit(1):
+  ) else()
+  feed(Raw):
+ )
+
+ silent text Block[text Raw, text Name] (
+  text() Parts = Regex.matches(Raw, Name + "\\[\\] = \\{\\n[^;]*;"):
+  if[Parts.Length != 1] (
+   CLI.error("Missing or duplicate table " + Name):
+   CLI.exit(1):
+  ) else()
+  feed(Regex.replace(Parts[0], "^[^\\n]+\\n|\\};$", "")):
+ )
+
+ silent text Pairs[text Raw, text Name, text Label] (
+  text Body = Function.call(Phy:Phy:Block [Raw, "rtw89_8851b_phy_" + Name]):
+  text() Rows = Regex.matches(Body, "\\{0x[0-9a-f]+,\\s*0x[0-9a-f]+\\}", "i"):
+  text() Starts = Regex.matches(Body, "\\{"):
+  if[Rows.Length == 0 or Rows.Length != Starts.Length] (
+   CLI.error("Unrecognized PHY table entry in " + Name):
+   CLI.exit(1):
+  ) else()
+  text Out = "static const struct reg_pair " + Label + "[] = {":
+  number I = 0:
+  number Column = 0:
+  loop (
+   if[I == Rows.Length] (loop.end:) else()
+   if[Column == 0] (Out = Out + "\n    ":) else(Out = Out + " ":)
+   Out = Out + Regex.replace(Rows[I], "\\s+", "") + ",":
+   Column = Column + 1:
+   if[Column == 3] (Column = 0:) else()
+   I = I + 1:
+  )
+  Out = Regex.replace(Out, "A", "a"):
+  Out = Regex.replace(Out, "B", "b"):
+  Out = Regex.replace(Out, "C", "c"):
+  Out = Regex.replace(Out, "D", "d"):
+  Out = Regex.replace(Out, "E", "e"):
+  Out = Regex.replace(Out, "F", "f"):
+  feed(Out + "\n};\n"):
+ )
+
+ silent text Calibration[text Raw, text Name] (
+  text Body = Function.call(Phy:Phy:Block [Raw, "rtw8851b_" + Name]):
+  Body = Regex.replace(Body, "^\\s*RTW89_DECL_RFK_WM\\((.*)\\),?", "    {$1},", "m"):
+  Body = Regex.replace(Body, "^\\s*RTW89_DECL_RFK_WRF\\(RF_PATH_A, (.*)\\),?", "    {RF_SEQUENCE | $1},", "m"):
+  Body = Regex.replace(Body, "^\\s*RTW89_DECL_RFK_DELAY\\(([0-9]+)\\),?", "    {0, 0, $1},", "m"):
+  Body = Regex.replace(Body, "MASKDWORD", "UINT32_MAX"):
+  Body = Regex.replace(Body, "MASKHWORD", "0xffff0000"):
+  Body = Regex.replace(Body, "MASKBYTE3", "0xff000000"):
+  if[Regex.test(Body, "^(?!    \\{).+", "m")] (
+   CLI.error("Unrecognized RF calibration sequence in " + Name):
+   CLI.exit(1):
+  ) else()
+  feed("static const struct rfk_op " + Regex.replace(Name, "_defs", "") + "[] = {\n" + Body + "};\n"):
+ )
+
+ // Collect names from the actual driver, then sort using ordinal ASCII order.
+ silent text() DriverFiles = ["rtl8851be_phy.c", "rtl8851be_phy_channel.inc",
+    "rtl8851be_phy_rfk.inc", "rtl8851be_phy_coex.inc", "rtl8851be_phy_tx.inc",
+    "rtl8851be_phy_dpk.inc"]:
+
+ silent text() SortArgs = ["-u", "-o", "", "--", ""]:
+
+ silent text RegisterList[text Native, text Work] (
+  text Sources = "":
+  number I = 0:
+  loop (
+   if[I == DriverFiles.Length] (loop.end:) else()
+   Sources = Sources + FS.readText(Path.join(Native, DriverFiles[I])) + "\n":
+   I = I + 1:
+  )
+  text() Names = Regex.matches(Sources, "\\b(R_|RR_|B_|CFGCH_|RFE_SEL0_SRC_)[A-Za-z0-9_]+"):
+  text Unsorted = "":
+  I = 0:
+  loop (
+   if[I == Names.Length] (loop.end:) else()
+   Unsorted = Unsorted + Names[I] + "\n":
+   I = I + 1:
+  )
+  text Input = Path.join(Work, "registers.unsorted"):
+  text Output = Path.join(Work, "registers.txt"):
+  FS.writeNew(Input, Unsorted):
+  SortArgs.set[2] = Output:
+  SortArgs.set[4] = Input:
+  CLI.check("sort", SortArgs):
+  feed(FS.readText(Output)):
+ )
+
+ silent text Registers[text Raw, text List] (
+  text() Names = Regex.matches(List, "\\w+"):
+  text Out = Header:
+  number I = 0:
+  loop (
+   if[I == Names.Length] (loop.end:) else()
+   text() Found = Regex.matches(Raw, "^#define " + Names[I] + "[ \\t]+[^\\n]+", "m"):
+   if[Found.Length != 1] (
+    CLI.error("Expected one register definition for " + Names[I]):
+    CLI.exit(1):
+   ) else()
+   Out = Out + Regex.replace(Found[0], "^#define (\\w+)\\s+", "#define $1 ") + "\n":
+   I = I + 1:
+  )
+  feed(Out):
+ )
+
+ silent text() Sequences = ["nctl_post_defs",
+    "dadck_setup_defs",
+    "dadck_post_defs",
+    "dack_s0_1_defs",
+    "dack_s0_2_defs",
+    "dack_manual_off_defs",
+    "iqk_macbb_defs",
+    "iqk_afebb_restore_defs",
+    "iqk_txk_2ghz_defs",
+    "iqk_rxclk_others_defs",
+    "iqk_bb_afe_defs",
+    "tssi_sys_defs",
+    "tssi_sys_a_defs_2g",
+    "tssi_init_txpwr_defs_a",
+    "tssi_init_txpwr_he_tb_defs_a",
+    "tssi_dck_defs_a",
+    "tssi_dac_gain_defs_a",
+    "tssi_slope_a_defs_2g",
+    "tssi_align_a_2g_defs",
+    "tssi_slope_defs_a",
+    "tssi_track_defs_a",
+    "tssi_mv_avg_defs_a"]:
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 3] (
+   CLI.error("Use tools/import-rtl8851be-phy with the Linux v6.15 rtw89 directory."):
+   CLI.exit(2):
+  ) else()
+  text Raw = Function.call(Phy:Phy:Verified [Args[0], "rtw8851b_table.c", "f7ce78130e38022e71ce4c0df97ce4e2a762e361475f7d1a8ac82fa1a24c0576"]):
+  text Rfk = Function.call(Phy:Phy:Verified [Args[0], "rtw8851b_rfk_table.c", "445b100e41b0ede89a49caf4f462f2cf7f472ec1dc2d667fc4e1a856dca6e013"]):
+  text Reg = Function.call(Phy:Phy:Verified [Args[0], "reg.h", "e51d60b6e704abcbaac01500bcd1873c2b1210591b7aac8c1a11182c267fce92"]):
+  text Out = Header:
+  Out = Out + Function.call(Phy:Phy:Pairs [Raw, "bb_regs", "bb_regs"]):
+  Out = Out + Function.call(Phy:Phy:Pairs [Raw, "bb_reg_gain", "gain_regs"]):
+  Out = Out + Function.call(Phy:Phy:Pairs [Raw, "radioa_regs", "radio_regs"]):
+  Out = Out + Function.call(Phy:Phy:Pairs [Raw, "nctl_regs", "nctl_regs"]):
+  number I = 0:
+  loop (
+   if[I == Sequences.Length] (loop.end:) else()
+   Out = Out + Function.call(Phy:Phy:Calibration [Rfk, Sequences[I]]):
+   I = I + 1:
+  )
+  text List = Function.call(Phy:Phy:RegisterList [Args[1], Args[2]]):
+  text Definitions = Function.call(Phy:Phy:Registers [Reg, List]):
+  FS.writeNew(Path.join(Args[2], "rtl8851be_phy_tables.inc"), Out):
+  FS.writeNew(Path.join(Args[2], "rtl8851be_phy_regs.inc"), Definitions):
+ )
+)

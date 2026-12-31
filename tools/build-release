@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Publish the boot image, optional download and standalone NotesOS archive together.
+set -euo pipefail
+project=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+if (( $# > 1 )); then
+    echo 'Usage: tools/build-release [OUTPUT_DIRECTORY | --root-iso]' >&2
+    exit 2
+fi
+# Resolve the same SDK for the hosted tools, kernel, standalone apps and probe.
+# Nested builds run from their own temporary directories.
+resolve_tool() {
+    local configured=$1 name=$2 cached=$3 path
+    if [[ -n $configured ]]; then
+        path=$(type -P -- "$configured") || path=$configured
+    elif [[ -f $cached && -x $cached ]]; then
+        # A public beta on PATH may lack kernel imports used by this checkout.
+        path=$cached
+    else
+        path=$(type -P -- "$name") || path=
+    fi
+    if [[ ! -f $path || ! -x $path ]]; then
+        printf 'Cannot find %s. Set %s to its Linux executable.\n' "$name" "${4}" >&2
+        return 1
+    fi
+    realpath -s -- "$path"
+}
+cache=${HOME:-}/.cache/zos-toolchain
+ZOS_ZSHARP=$(resolve_tool "${ZOS_ZSHARP:-${ZSHARP:-}}" zsharp "$cache/gen2-sdk/zsharp" ZOS_ZSHARP)
+ZOS_ZIG=$(resolve_tool "${ZOS_ZIG:-}" zig "$cache/zig-x86_64-linux-0.15.2/zig" ZOS_ZIG)
+export ZOS_ZSHARP ZOS_ZIG
+image=$("$project/tools/iso-name")
+output=${1:-$project/build}
+if [[ $output == --root-iso ]]; then output=$project/build; fi
+mkdir -p -- "$output/core" "$output/Programs"
+output=$(cd -- "$output" && pwd -P)
+iso=$output/core/$image
+if [[ ${1:-} == --root-iso ]]; then iso=$project/ZombieOS.iso; fi
+zip=$output/optional-apps.zip
+app=$output/Programs/NotesOS.zapp
+
+# Serialize publication for commands sharing the same release directory.
+exec {lock}<"$output"
+flock -x "$lock"
+work=$(mktemp -d -- "$output/.zos-release-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+unset ZOS_TEST_TLS_ROOT_DER ZOS_LIVE_PACKAGE
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+"$ZOS_ZSHARP" run "$project/tools/Packages/Build.zsharp" -- "$ZOS_ZSHARP" "$project" "$work/$image"
+archive=$work/$image.build/optional-apps.zip
+notes=$work/$image.build/Programs/NotesOS.zapp
+for target in "$zip" "$app" "$iso"; do
+    if [[ -L $target || ( -e $target && ! -f $target ) ]]; then
+        printf 'Expected regular release output: %s\n' "$target" >&2
+        exit 1
+    fi
+done
+if [[ -e $zip ]]; then ln -- "$zip" "$work/previous.zip"; fi
+if [[ -e $app ]]; then ln -- "$app" "$work/previous.zapp"; fi
+restore() {
+    if [[ -e $1 ]]; then mv -fT -- "$1" "$2"; else rm -f -- "$2"; fi
+}
+# Let the renames or rollback finish if the terminal closes mid-publication.
+trap '' HUP INT TERM
+mv -fT -- "$notes" "$app"
+if ! mv -fT -- "$archive" "$zip"; then
+    restore "$work/previous.zapp" "$app"
+    exit 1
+fi
+if ! mv -fT -- "$work/$image" "$iso"; then
+    restore "$work/previous.zapp" "$app"
+    restore "$work/previous.zip" "$zip"
+    exit 1
+fi
+printf '%s\n' "$iso" "$zip" "$app"

@@ -1,0 +1,201 @@
+zsharp = type.script
+
+// Produce the component export manifest from the same source layout as the kernel.
+noticed room Components[] (
+ import ZSharp.CLI():
+ import ZSharp.JSON():
+
+ silent text SourceRoot = "":
+ silent text Destination = "":
+ silent text Manifest = "":
+ silent text() MemoryFiles = [
+   "Memory.zsharp",
+   "native/desktop_pages.c",
+   "native/desktop_pages.h",
+   "LICENSE"]:
+ silent text() StorageSupport = [
+   "Drivers/UsbWifi.zsharp",
+   "user/include/zos_window.h",
+   "Memory.zsharp",
+   "Font.zsharp",
+   "Platform.zsharp",
+   "Compositor.zsharp",
+   "Accounts.zsharp",
+   "Drivers/Audio.zsharp",
+   "Drivers/BlueLink.zsharp",
+   "Drivers/Bonds.zsharp",
+   "Drivers/Bluetooth.zsharp",
+   "Drivers/BtAcl.zsharp",
+   "Drivers/BtIncoming.zsharp",
+   "Drivers/Hid.zsharp",
+   "Drivers/Internal.zsharp",
+   "Drivers/Net.zsharp",
+   "Drivers/Nvme.zsharp",
+   "Drivers/Pci.zsharp",
+   "Drivers/Realtek.zsharp",
+   "Drivers/RealtekBluetooth.zsharp",
+   "Drivers/Usb.zsharp",
+   "Drivers/UsbClasses.zsharp",
+   "Drivers/UsbNet.zsharp",
+   "Drivers/Video.zsharp",
+   "Drivers/Wireless.zsharp",
+   "Drivers/Xhci.zsharp",
+   "Drivers/Station.zsharp",
+   "native/desktop_pages.c",
+   "native/desktop_pages.h",
+   "native/compositor.h",
+   "native/uvc.c",
+   "native/hid_pointer.c",
+   "native/checked_memory.c",
+   "native/fat_write.c",
+   "native/exfat.c",
+   "native/a2dp.c",
+   "native/a2dp.h",
+   "native/bt_sdp.c",
+   "native/bt_sdp.h",
+   "native/bt_sbc.c",
+   "native/bt_sbc.h",
+   "native/rtl8821ce_fw.c",
+   "native/rtl8821ce_fw.h",
+   "native/firmware/realtek/wlan.S",
+   "native/firmware/realtek/rtw8821c_fw.bin",
+   "native/rtl8821ce.c",
+   "native/rtl8821ce.h",
+   "native/licenses/rtw88.txt",
+   "native/rtl8821ce_radio.h",
+   "native/rtl8821ce_pcie.c",
+   "native/rtl8821ce_pcie.h",
+   "native/rtl8821cu.c",
+   "native/rtl8851be.h",
+   "native/rtl8851be.c",
+   "native/rtl8851be_rom.c",
+   "native/rtl8851be_fw.h",
+   "native/rtl8851be_fw.c",
+   "native/rtl8851be_role.h",
+   "native/rtl8851be_role.c",
+   "native/rtl8851be_device.h",
+   "native/rtl8851be_device.c",
+   "native/wlan_radio.h",
+   "native/rtl8851be_pci.h",
+   "native/rtl8851be_pci.c",
+   "native/rtl8851be_mac.h",
+   "native/rtl8851be_mac.c",
+   "native/rtl8851be_mac_regs.h",
+   "native/rtl8851be_phy.c",
+   "native/rtl8851be_phy.h",
+   "native/rtl8851be_phy_regs.inc",
+   "native/rtl8851be_phy_tables.inc",
+   "native/rtl8851be_phy_rfk.inc",
+   "native/rtl8851be_phy_channel.inc",
+   "native/rtl8851be_phy_coex.inc",
+   "native/rtl8851be_phy_tx.inc",
+   "native/rtl8851be_phy_dpk.inc",
+   "native/rtl8851be_power.c",
+   "native/rtl8851be_power.h",
+   "native/firmware/realtek/rtw8851b-ce-cut1.lz4",
+   "native/firmware/realtek/LICENCE.rtlwifi_firmware.txt",
+   "native/firmware/realtek/rtl8851b-wlan.md",
+   "native/rtl8821ce_phy.c",
+   "native/rtl8821ce_phy.h",
+   "native/rtl8821ce_tables.inc",
+   "native/rtl8821ce_mac.c",
+   "native/rtl8821ce_mac.h",
+   "native/wlan_station.c",
+   "native/rndis_wlan.c",
+   "native/wpa2_crypto.h",
+   "native/wpa2_crypto.zig",
+   "native/network.h",
+   "native/bt_firmware.c",
+   "native/firmware/realtek/LICENCE.rtl_bt",
+   "native/firmware/realtek/rtl8761bu_fw.bin",
+   "native/firmware/realtek/rtl8821c_fw.bin",
+   "native/firmware/realtek/rtl8821c_config.bin",
+   "native/firmware/realtek/rtl8851bu_fw.bin",
+   "native/firmware/realtek/rtl8851bu_config.bin",
+   "native/ext_writer.c",
+   "native/ext_journal.c",
+   "native/ext_transaction.h",
+   "LICENSE"]:
+ silent text() NotesFiles = [
+   "project.zsettings",
+   "Main.zsharp",
+   "Actions.zsharp",
+   "Document.settings",
+   "Editor.zss",
+   "README.md",
+   "tools/build-app",
+   "tools/build-app.ps1",
+   ".gitattributes",
+   ".gitignore",
+   ".zignore"]:
+
+ silent brain Include[text Group, text Source, text Target] (
+  text Base = Path.join(Destination, Group):
+  text To = Path.join(Base, Target):
+  if[Base == SourceRoot or Path.inside(SourceRoot, Base)] (
+   CLI.error("Expected a sibling destination outside ZombieOS: " + Base):
+   CLI.exit(2):
+  ) else()
+  text Parent = To:
+  loop (
+   if[FS.isLink(Parent)] (
+    CLI.error("Unexpected symbolic link in copy destination: " + Parent):
+    CLI.exit(2):
+   ) else()
+   if[Parent == Base] (loop.end:) else()
+   Parent = Path.parent(Parent):
+  )
+  text Match = "0":
+  if[FS.exists(To)] (
+   if[FS.sha256(To) == FS.sha256(Path.join(SourceRoot, Source))] (Match = "1":) else()
+  ) else()
+  Manifest = Manifest + "[" + JSON.stringify(Group) + "," + JSON.stringify(Source) + "," +
+             JSON.stringify(Target) + "," + Match + "]\n":
+ )
+
+ silent brain Files[text Group] (
+  number I = 0:
+  loop (
+   if[Group == "ZombieOS-Memory"] (
+    if[I == MemoryFiles.Length] (loop.end:) else()
+    Function.call(Components:Components:Include [Group,MemoryFiles[I],MemoryFiles[I]]):
+   ) else if[Group == "ZombieOS-Storage"] (
+    if[I == StorageSupport.Length] (loop.end:) else()
+    Function.call(Components:Components:Include [Group,StorageSupport[I],StorageSupport[I]]):
+   ) else (
+    if[I == NotesFiles.Length] (loop.end:) else()
+    Function.call(Components:Components:Include [Group,"Packages/NotesOS/" + NotesFiles[I],NotesFiles[I]]):
+   )
+   I = I + 1:
+  )
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 4] (CLI.error("Use tools/export_components.py."): CLI.exit(2):) else()
+  SourceRoot = Path.absolute(Args[0]):
+  Destination = Path.absolute(Args[1]):
+  text Selected = Args[2]:
+  if[Selected == "all" or Selected == "ZombieOS-Memory"] (
+   Function.call(Components:Components:Files ["ZombieOS-Memory"]):
+  ) else()
+  if[Selected == "all" or Selected == "ZombieOS-Storage"] (
+   text() Modules = FS.list(Path.join(SourceRoot, "Storage")):
+   number I = 0:
+   loop (
+    if[I == Modules.Length] (loop.end:) else()
+    if[Regex.test(Modules[I], "[.]zsharp$")] (
+     text Relative = "Storage/" + Modules[I]:
+     Function.call(Components:Components:Include ["ZombieOS-Storage",Relative,Relative]):
+    ) else()
+    I = I + 1:
+   )
+   Function.call(Components:Components:Files ["ZombieOS-Storage"]):
+  ) else()
+  if[Selected == "all" or Selected == "NotepadOS"] (
+   Function.call(Components:Components:Include ["NotepadOS","tools/build-notepad-iso","tools/build-notepad-iso"]):
+   Function.call(Components:Components:Files ["NotepadOS"]):
+  ) else()
+  FS.writeNew(Args[3], Manifest):
+ )
+)

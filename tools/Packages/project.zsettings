@@ -1,0 +1,8 @@
+zsharp = type.settings
+Project: "ZombieOS build tools":
+PID: "zos_tools":
+Version: [1.0.0.0]:
+Authors: ["ZombieOS"]:
+Description: "Gen 2 release tooling, installer disk formats, app catalogs and driver table generation.":
+ZSharp: [2.0.0.0]:
+Dependencies ():

@@ -1,0 +1,114 @@
+zsharp = type.script
+
+noticed room Tls[] (
+ import ZSharp.CLI():
+ silent text() CopyArgs = ["--","",""]:
+ silent text() Required = ["gts-r1.der","gts-r3.der","gts-r4.der","isrg-x1.der","isrg-x2.der"]:
+ silent text() PatchArgs = ["--batch","--fuzz=0","--silent","-o","","",""]:
+ silent text() Options = ["build-obj","","-target","x86_64-freestanding","-I","","-mcpu","baseline","-mcmodel","kernel","-mno-red-zone","-fsingle-threaded","-O","ReleaseSafe","-fno-stack-check","-fno-stack-protector","-fstrip","-fcompiler-rt","","--cache-dir","","--global-cache-dir",""]:
+
+ silent brain Fail[text Reason] (
+  CLI.error(Reason):
+  CLI.exit(1):
+ )
+
+ silent brain Copy[text Source,text Destination] (
+  CopyArgs.set[1] = Source:
+  CopyArgs.set[2] = Destination:
+  CLI.check("cp", CopyArgs):
+ )
+
+ silent text Embed[text Name] (feed("@embedFile(\"" + Name + "\"),"):)
+
+ silent brain Roots[text TlsDir,text Work,text TestRoot,text TestApp] (
+  text Identity = "":
+  text Website = "":
+  text AppRoots = "":
+  if[TestRoot != ""] (
+   Function.call(Tls:Tls:Copy [TestRoot,Work + "/test.der"]):
+   Identity = Function.call(Tls:Tls:Embed ["test.der"]):
+   Website = Identity:
+   AppRoots = Identity:
+   if[TestApp != ""] (
+    Function.call(Tls:Tls:Copy [TestApp,Work + "/test-app.der"]):
+    AppRoots = AppRoots + Function.call(Tls:Tls:Embed ["test-app.der"]):
+   ) else()
+  ) else (
+   text Certs = TlsDir + "/certs/":
+   text Manifest = FS.readText(Certs + "SHA256SUMS"):
+   text() Lines = Regex.matches(Manifest, "[^\\n]+"):
+
+   number I = 0:
+   loop (
+    if[I >= Required.Length] (loop.end:) else()
+    text Name = Required[I]:
+    if[not Regex.test(Manifest, "(^|\\n)[0-9a-f]{64}  " + Regex.replace(Name,"[.]","[.]") + "\\r?(\\n|$)")] (
+     Function.call(Tls:Tls:Fail ["Missing pinned TLS root: " + Name]):
+    ) else()
+    Website = Website + Function.call(Tls:Tls:Embed [Name]):
+    if[I < 3] (Identity = Website:) else()
+    I = I + 1:
+   )
+   AppRoots = Website:
+   FS.makeDirectories(Work + "/application"):
+   I = 0:
+   loop (
+    if[I >= Lines.Length] (loop.end:) else()
+    text Line = Regex.replace(Lines[I], "\\r$", ""):
+    if[not Regex.test(Line, "^[0-9a-f]{64}  (application/)?[a-z0-9-]+[.]der$")] (
+     Function.call(Tls:Tls:Fail ["Invalid TLS certificate manifest line"]):
+    ) else()
+    text Name = Regex.replace(Line, "^[0-9a-f]{64}  ", ""):
+    text Digest = Regex.replace(Line, "  .*", ""):
+    Function.call(Tls:Tls:Copy [Certs + Name,Work + "/" + Name]):
+    if[FS.sha256(Work + "/" + Name) != Digest] (
+     Function.call(Tls:Tls:Fail ["TLS certificate digest mismatch: " + Name]):
+    ) else()
+    if[Regex.test(Name, "^application/")] (AppRoots = AppRoots + Function.call(Tls:Tls:Embed [Name]):) else()
+    I = I + 1:
+   )
+  )
+  text Out = "pub const identity = [_][]const u8{" + Identity + "};\n":
+  Out = Out + "pub const website = [_][]const u8{" + Website + "};\n":
+  FS.replaceText(Work + "/roots.zig", Out + "pub const application = [_][]const u8{" + AppRoots + "};\n"):
+ )
+
+ silent brain Build[] (
+  text() Args = CLI.args():
+  if[Args.Length != 7] (CLI.error("Expected TLS directory, Zig, version, SDK, output and two test CA arguments."): CLI.exit(2):) else()
+  text TlsDir = Args[0]:
+  text Zig = Args[1]:
+  if[Args[2] != "0.15.2"] (Function.call(Tls:Tls:Fail ["The guest TLS transport requires Zig 0.15.2."]):) else()
+  text Client = Args[3] + "/std/crypto/tls/Client.zig":
+  text Output = Args[4]:
+  text Work = Output + ".sources":
+  if[Args[6] != "" and Args[5] == ""] (Function.call(Tls:Tls:Fail ["An app test CA requires a test-only TLS build."]):) else()
+  if[FS.sha256(Client) != "3d87bd34e6e2a326d910a842bf5b5596d3bb02d0791a3283e313b5e6cc8eb020"] (
+   Function.call(Tls:Tls:Fail ["Unrecognized Zig TLS implementation."]):
+  ) else()
+  FS.makeDirectories(Work):
+  text Patched = Work + "/upstream_client.zig":
+  PatchArgs.set[4] = Patched:
+  PatchArgs.set[5] = Client:
+  PatchArgs.set[6] = TlsDir + "/client.patch":
+  CLI.check("patch", PatchArgs):
+  if[FS.sha256(Patched) != "06db3fb7152f81a33f2e7596b8b06b6d057017411b24eec0adfaf08ca9816ded"] (
+   Function.call(Tls:Tls:Fail ["Guest TLS SDK patch verification failed."]):
+  ) else()
+  Function.call(Tls:Tls:Copy [TlsDir + "/client.zig",Work + "/client.zig"]):
+  Function.call(Tls:Tls:Copy [TlsDir + "/../wpa2_crypto.zig",Work + "/wpa2_crypto.zig"]):
+  FS.replaceText(Work + "/guest_crypto.zig", "const client = @import(\"client.zig\");\npub const std_options = client.std_options;\npub const panic = client.panic;\ncomptime {\n    _ = @import(\"wpa2_crypto.zig\");\n}\n"):
+  Function.call(Tls:Tls:Roots [TlsDir,Work,Args[5],Args[6]]):
+  text Cache = Path.parent(Output):
+  Options.set[1] = Work + "/guest_crypto.zig":
+  Options.set[5] = TlsDir + "/..":
+  Options.set[18] = "-femit-bin=" + Output:
+  Options.set[20] = Cache + "/tls-build-cache":
+  Options.set[22] = Cache + "/tls-sdk-cache":
+  CLI.exit(CLI.run(Zig, Options)):
+ )
+
+ noticed brain Start[] (
+  try (Function.call(Tls:Tls:Build []):) catch[Reason] (Function.call(Tls:Tls:Fail [Reason]):)
+ )
+)

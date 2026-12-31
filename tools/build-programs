@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Compile the bundled Z# projects in private copies and publish a validated catalog.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+zsharp=${ZOS_ZSHARP:-${ZSHARP:-zsharp}}
+output=$root/build/Programs
+preinstalled=${ZOS_PREINSTALLED_DIR:-$root/PreInstalledStuff}
+catalog=
+catalog_only=0
+usage() {
+    echo 'Usage: build-programs [--zsharp COMPILER] [--output DIR] [--catalog FILE] [--preinstalled DIR] [--catalog-only]'
+}
+while (($#)); do
+    case $1 in
+        --catalog-only) catalog_only=1; shift ;;
+        --help|-h) usage; exit 0 ;;
+        --zsharp|--output|--catalog|--preinstalled)
+            if (($# < 2)); then usage >&2; exit 2; fi
+            case $1 in
+                --zsharp) zsharp=$2 ;;
+                --output) output=$2 ;;
+                --catalog) catalog=$2 ;;
+                --preinstalled) preinstalled=$2 ;;
+            esac
+            shift 2 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if ((catalog_only)) && [[ -z $catalog ]]; then usage >&2; exit 2; fi
+package_tmp=
+cleanup() {
+    if [[ -n $package_tmp ]]; then rm -rf -- "$package_tmp"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+compiler_version=$("$zsharp" --version)
+host=${ZOS_HOST_ZSHARP:-$zsharp}
+if [[ -z ${ZOS_HOST_ZSHARP:-} && $compiler_version == "Z# 1."* ]]; then
+    host=${HOME}/.cache/zos-toolchain/gen2-sdk/zsharp
+fi
+packages=()
+if ((!catalog_only)); then
+    mkdir -p -- "$output"
+    output=$(cd -- "$output" && pwd)
+    package_tmp=$(mktemp -d "$output/zos-programs-XXXXXXXX")
+    "$host" run "$root/tools/Packages/Programs.zsharp" -- "$root" "$package_tmp" "$zsharp" "$compiler_version" "$output"
+    packages=("$output/ColorLab.zapp" "$output/LimeCatch.zgame")
+fi
+if [[ -n $catalog ]]; then
+    options=(--preload --catalog "$catalog" --preinstalled "$preinstalled")
+    if ((!catalog_only)); then options+=(--programs "$output"); fi
+    ZOS_ZSHARP="$host" "$root/tools/build-optional-bundle" "${options[@]}"
+fi
+for path in "${packages[@]}"; do printf '%s\n' "$path"; done

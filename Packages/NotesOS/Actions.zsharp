@@ -1,0 +1,316 @@
+zsharp = type.script
+
+noticed room Document[] (
+ import zos_notesos.Main():
+ text Current = "":
+ text Saved = "":
+ text Pending = "":
+ text Target = "":
+ status Naming = dead:
+ number Menu = 0:
+ status StatusShown = alive:
+ status CanRestore = dead:
+ status WasReverted = dead:
+ text Previous = "":
+
+ noticed brain Start[] (
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain New[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  Main.FilePrompt.visible.set: dead:
+  Main.Body.focus.set: alive:
+  if[Main.Body.contents != Saved and Pending != "new"] (
+   Pending = "new":
+   Main.Message.content.set: "Unsaved edits. Choose Save, or choose New again to discard.":
+  ) else (
+   CanRestore = dead:
+   Previous = "":
+   Current = "":
+   Saved = "":
+   Pending = "":
+   Main.Name.contents.set: "":
+   Main.Body.contents.set: "":
+   Main.Design.title.set: "Untitled - NotesOS":
+   Main.Message.content.set: "Plain text":
+  )
+ )
+
+ noticed brain ChooseOpen[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  Naming = dead:
+  Pending = "":
+  Main.Name.contents.set: "":
+  Main.FilePrompt.visible.set: alive:
+  Main.Name.focus.set: alive:
+  Main.Message.content.set: "Open a file from this folder.":
+ )
+
+ noticed brain Save[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  if[Current == ""] (
+   Naming = alive:
+   Main.FilePrompt.visible.set: alive:
+   Main.Name.focus.set: alive:
+   Main.Message.content.set: "Enter a name to save this note.":
+  ) else (
+   text Note = Main.Body.contents:
+   File.write(Current, Note):
+   Saved = Note:
+   CanRestore = dead:
+   Previous = "":
+   Pending = "":
+   Main.FilePrompt.visible.set: dead:
+   Main.Body.focus.set: alive:
+   Main.Message.content.set: "Saved":
+  )
+ )
+
+ noticed brain SaveAs[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  Naming = alive:
+  Pending = "":
+  Main.Name.contents.set: Current:
+  Main.FilePrompt.visible.set: alive:
+  Main.Name.focus.set: alive:
+  Main.Message.content.set: "Save a copy with a new file name.":
+ )
+
+ noticed brain Submit[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  text Path = Main.Name.contents:
+  status Done = dead:
+  if[Path == ""] (
+   Main.Message.content.set: "Enter a file name.":
+  ) else if[Naming] (
+   if[File.exists(Path)] (
+    Main.Message.content.set: "That name is in use. Choose another name.":
+   ) else (
+    text Note = Main.Body.contents:
+    File.write(Path, Note):
+    Saved = Note:
+    Done = alive:
+    Main.Message.content.set: "Saved":
+   )
+  ) else if[not File.exists(Path)] (
+   Main.Message.content.set: "File not found in this folder.":
+  ) else if[Main.Body.contents != Saved and (Pending != "open" or Path != Target)] (
+   Pending = "open":
+   Target = Path:
+   Main.Message.content.set: "Unsaved edits. Press Enter again to discard, or cancel.":
+  ) else (
+   text Loaded = File.read(Path):
+   Main.Body.contents.set: Loaded:
+   Saved = Loaded:
+   Done = alive:
+   Main.Message.content.set: "Plain text":
+  )
+  if[Done] (
+   CanRestore = dead:
+   Previous = "":
+   Current = Path:
+   Pending = "":
+   Main.Design.title.set: (Path + " - NotesOS"):
+   Main.FilePrompt.visible.set: dead:
+   Main.Body.focus.set: alive:
+  ) else (Main.Name.focus.set: alive:)
+ )
+
+ noticed brain Cancel[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  Pending = "":
+  Main.FilePrompt.visible.set: dead:
+  Main.Body.focus.set: alive:
+  Main.Message.content.set: "Plain text":
+ )
+
+ noticed brain ShowFile[] (
+  number Last = Menu:
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.FilePrompt.visible.set: dead:
+  if[Last != 1] (
+   Menu = 1:
+   Main.FileMenu.visible.set: alive:
+  ) else (Main.Body.focus.set: alive:)
+ )
+
+ noticed brain ShowEdit[] (
+  number Last = Menu:
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.FilePrompt.visible.set: dead:
+  if[Last != 2] (
+   Menu = 2:
+   Main.EditMenu.visible.set: alive:
+  ) else (Main.Body.focus.set: alive:)
+ )
+
+ noticed brain ShowView[] (
+  number Last = Menu:
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.FilePrompt.visible.set: dead:
+  if[Last != 3] (
+   Menu = 3:
+   Main.ViewMenu.visible.set: alive:
+  ) else (Main.Body.focus.set: alive:)
+ )
+
+ noticed brain Dismiss[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain UpdatePosition[] (
+  number Line = Main.Body.currentline:
+  number Column = Main.Body.currentcolumn:
+  Main.Position.content.set: ("Ln " + Line + ", Col " + Column):
+ )
+
+ noticed brain Statistics[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  number Lines = Main.Body.totallines:
+  number Characters = Main.Body.totalcharacters:
+  Main.Message.content.set: ("Lines: " + Lines + "    Characters: " + Characters):
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain ToggleStatus[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  if[StatusShown] (
+   StatusShown = dead:
+   Main.StatusBar.visible.set: dead:
+   Main.StatusToggle.text.set: "Show status bar":
+  ) else (
+   StatusShown = alive:
+   Main.StatusBar.visible.set: alive:
+   Main.StatusToggle.text.set: "Hide status bar":
+  )
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain Clear[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  text Note = Main.Body.contents:
+  if[Note == ""] (
+   Main.Message.content.set: "The document is already empty.":
+  ) else (
+   Previous = Note:
+   CanRestore = alive:
+   WasReverted = dead:
+   Main.Body.contents.set: "":
+   Main.Message.content.set: "Cleared. Use Edit > Restore previous text to undo.":
+  )
+  Pending = "":
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain Revert[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  text Note = Main.Body.contents:
+  if[Current == ""] (
+   Main.Message.content.set: "Save the note before reverting to a saved version.":
+  ) else if[Note == Saved] (
+   Main.Message.content.set: "This is the saved version.":
+  ) else (
+   Previous = Note:
+   CanRestore = alive:
+   WasReverted = alive:
+   Main.Body.contents.set: Saved:
+   Main.Message.content.set: "Reverted. Use Edit > Restore previous text to undo.":
+  )
+  Pending = "":
+  Main.Body.focus.set: alive:
+ )
+
+ noticed brain Restore[] (
+  Main.FileMenu.visible.set: dead:
+  Main.EditMenu.visible.set: dead:
+  Main.ViewMenu.visible.set: dead:
+  Menu = 0:
+  Main.StatusBar.visible.set: alive:
+  Main.StatusToggle.text.set: "Hide status bar":
+  StatusShown = alive:
+  if[not CanRestore] (
+   Main.Message.content.set: "There is no cleared or reverted text to restore.":
+  ) else if[Pending != "restore" and ((WasReverted and Main.Body.contents != Saved) or (not WasReverted and Main.Body.contents != ""))] (
+   Pending = "restore":
+   Main.Message.content.set: "New edits. Choose Restore again to replace them.":
+  ) else (
+   Main.Body.contents.set: Previous:
+   Previous = "":
+   CanRestore = dead:
+   Pending = "":
+   Main.Message.content.set: "Previous text restored.":
+  )
+  Main.Body.focus.set: alive:
+ )
+)

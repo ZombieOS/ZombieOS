@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Stage both generated files on the destination filesystem before replacing them.
+set -euo pipefail
+if (($# != 1)); then echo 'Usage: tools/import-rtl8851be-phy LINUX_V6.15_RTW89_DIR' >&2; exit 2; fi
+tools=$(cd -- "$(dirname -- "$0")" && pwd -P)
+native=$tools/../native
+work=$(mktemp -d "$native/.phy-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export LC_ALL=C ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+"${ZOS_ZSHARP:-${ZSHARP:-zsharp}}" run "$tools/Packages/Phy.zsharp" -- "$1" "$native" "$work"
+mv -f -- "$work"/rtl8851be_phy_{regs,tables}.inc "$native/"

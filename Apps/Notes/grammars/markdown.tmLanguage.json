@@ -1,0 +1,32 @@
+{
+  "name": "markdown",
+  "scopeName": "text.markdown",
+  "fileTypes": [
+    "md",
+    "markdown",
+    "mdx"
+  ],
+  "patterns": [
+    {
+      "name": "markup.raw",
+      "begin": "^\\s*```",
+      "end": "^\\s*```"
+    },
+    {
+      "name": "markup.heading",
+      "match": "^#{1,6}\\s+.*"
+    },
+    {
+      "name": "markup.bold",
+      "match": "\\*\\*[^*]+\\*\\*"
+    },
+    {
+      "name": "markup.inline.raw",
+      "match": "`[^`]+`"
+    },
+    {
+      "name": "markup.underline.link",
+      "match": "\\[[^\\]]+\\]\\([^)]+\\)"
+    }
+  ]
+}

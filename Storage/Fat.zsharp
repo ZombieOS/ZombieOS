@@ -1,0 +1,495 @@
+zsharp = type.script
+
+// FAT12/16/32 root directory and file I/O. Addresses passed to USB are physical.
+// Sector, visited cluster list and 64 short-name records share one owned page.
+noticed room Volume[] (
+ usize Page = 0:
+ usize Data = 0:
+ // Following the metadata page: 64 names of 256 bytes, then a 260-unit VFAT chain.
+ usize Names = 0:
+ usize LongName = 0:
+ u32 Expected = 0:
+ u32 Fragments = 0:
+ u8 Checksum = 0:
+ u32 Entries = 0:
+ u32 PreviewBytes = 0:
+ status MoreText = dead:
+ status Ready = dead:
+ status Limited = dead:
+ u32 SkipEntries = 0: status NextPage = dead:
+ noticed status HasNextPage[] (feed(NextPage):)
+ u32 VolumeBase = 0:
+ u32 VolumeLength = 0:
+ u32 RootSector = 0:
+ u32 FixedEntries = 0:
+ u32 FatStart = 0:
+ u32 FirstData = 0:
+ u32 Clusters = 0:
+ u32 ClusterSize = 0:
+ u32 RootCluster = 0:
+
+ noticed status Mounted[] (feed(Ready):)
+ noticed status Truncated[] (feed(Limited):)
+ noticed u32 Count[] (feed(Entries):)
+
+ noticed u8 NameChar[u32 Index, u32 Column] (
+  if[Index >= Entries or Column >= 255] (feed(0):) else()
+  feed(Kernel.memory.read8(Names + usize(Index) * 256 + usize(Column))):
+ )
+ noticed status IsDirectory[u32 Index] (
+  if[Index >= Entries] (feed(dead):) else()
+  feed(Kernel.memory.read8(Data + 2048 + usize(Index) * 32 + 13) != 0):
+ )
+
+ // Packed FAT fields are little-endian and often unaligned.
+ silent u32 Word[usize Offset] (
+  feed(u32(Kernel.memory.read8(Data + Offset)) + u32(Kernel.memory.read8(Data + Offset + 1)) * 256):
+ )
+ silent u32 Dword[usize Offset] (
+  feed(Function.call(Storage.Fat:Volume:Word [Offset]) + Function.call(Storage.Fat:Volume:Word [Offset + 2]) * 65536):
+ )
+
+ // Validate every on-disk extent in widened arithmetic before storing its LBA.
+ silent status Layout[u32 Start, u32 Length] (
+  u8 Jump = Kernel.memory.read8(Data):
+  if[(Jump != 0xeb and Jump != 0xe9) or Function.call(Storage.Fat:Volume:Word [510]) != 0xaa55] (feed(dead):) else()
+  if[Function.call(Storage.Fat:Volume:Word [11]) != 512] (feed(dead):) else()
+  u32 Spc = Kernel.memory.read8(Data + 13):
+  if[Spc == 0 or Spc > 128] (feed(dead):) else()
+  if[Kernel.bits.and(Spc, Spc - 1) != 0] (feed(dead):) else()
+  u32 Reserved = Function.call(Storage.Fat:Volume:Word [14]):
+  u32 Copies = Kernel.memory.read8(Data + 16):
+  if[Reserved == 0 or Copies == 0 or Copies > 2] (feed(dead):) else()
+  u32 RootSlots = Function.call(Storage.Fat:Volume:Word [17]):
+  u32 Total = Function.call(Storage.Fat:Volume:Word [19]):
+  if[Total == 0] (Total = Function.call(Storage.Fat:Volume:Dword [32]):) else()
+  if[Total == 0 or Total > Length] (feed(dead):) else()
+  u32 Fat16Size = Function.call(Storage.Fat:Volume:Word [22]):
+  u32 FatSize = Fat16Size:
+  if[FatSize == 0] (FatSize = Function.call(Storage.Fat:Volume:Dword [36]):) else()
+  u64 RootRelative = u64(Reserved) + u64(Copies) * FatSize:
+  u64 DataRelative = RootRelative + (u64(RootSlots) + 15) / 16:
+  if[FatSize == 0 or DataRelative >= u64(Total)] (feed(dead):) else()
+  u32 N = u32((u64(Total) - DataRelative) / Spc):
+  if[N == 0] (feed(dead):) else()
+  u64 NeededFat = 0:
+  u32 Active = 0:
+  u32 Initial = 0:
+  if[N < 65525] (
+   if[Fat16Size == 0 or RootSlots == 0] (feed(dead):) else()
+   NeededFat = (u64(N) + 2) * 2:
+   if[N < 4085] (NeededFat = ((u64(N) + 2) * 3 + 1) / 2:) else()
+  ) else (
+   if[N > 0x0fffffee or Fat16Size != 0 or RootSlots != 0 or Function.call(Storage.Fat:Volume:Word [42]) != 0] (feed(dead):) else()
+   NeededFat = (u64(N) + 2) * 4:
+   Initial = Function.call(Storage.Fat:Volume:Dword [44]):
+   if[Initial < 2 or Initial > N + 1] (feed(dead):) else()
+   u32 Flags = Function.call(Storage.Fat:Volume:Word [40]):
+   if[Kernel.bits.and(Flags, 0x80) != 0] (Active = Kernel.bits.and(Flags, 15):) else()
+   if[Active >= Copies] (feed(dead):) else()
+  )
+  if[NeededFat > u64(FatSize) * 512] (feed(dead):) else()
+  FatStart = Start + Reserved + Active * FatSize:
+  RootSector = Start + u32(RootRelative):
+  FirstData = Start + u32(DataRelative):
+  RootCluster = Initial:
+  Clusters = N:
+  ClusterSize = Spc:
+  FixedEntries = RootSlots:
+  feed(alive):
+ )
+
+ // Each long name must form a contiguous descending chain with a matching
+ // 8.3 checksum. Malformed names fall back to the short alias.
+ silent brain ReadLong[usize Src] (
+  u8 Ordinal = Kernel.memory.read8(Src):
+  u32 Part = Kernel.bits.and(u32(Ordinal), 31):
+  if[Kernel.bits.and(u32(Ordinal), 0xa0) != 0 or Part == 0 or Part > 20 or
+     Kernel.memory.read8(Src + 12) != 0 or Kernel.memory.read16(Src + 26) != 0] (Fragments = 0: feed:) else()
+  if[Kernel.bits.and(u32(Ordinal), 64) != 0] (
+   Fragments = Part: Expected = Part: Checksum = Kernel.memory.read8(Src + 13):
+  ) else()
+  if[Fragments == 0 or Part != Expected or Kernel.memory.read8(Src + 13) != Checksum] (Fragments = 0: feed:) else()
+  usize Target = LongName + usize(Part - 1) * 26:
+  u32 I = 0:
+  loop (
+   if[I >= 13] (loop.end:) else()
+   usize Pos = 1 + usize(I) * 2:
+   if[I >= 11] (Pos = 28 + usize(I - 11) * 2:) else if[I >= 5] (Pos = 14 + usize(I - 5) * 2:) else()
+   Kernel.memory.write16(Target + usize(I) * 2, u16(Function.call(Storage.Fat:Volume:Word [Src - Data + Pos]))):
+   I = I + 1:
+  )
+  Expected = Expected - 1:
+ )
+
+ silent u32 FinishLong[usize Src, usize Name] (
+  if[Fragments == 0 or Expected != 0] (feed(0):) else()
+  u8 Sum = 0:
+  u32 I = 0:
+  loop (
+   if[I >= 11] (loop.end:) else()
+   Sum = u8((u32(Sum) % 2) * 128 + u32(Sum) / 2 + u32(Kernel.memory.read8(Src + usize(I)))):
+   I = I + 1:
+  )
+  if[Sum != Checksum] (feed(0):) else()
+  u32 N = 0:
+  status Ended = dead:
+  I = 0:
+  loop (
+   if[I >= Fragments * 13] (loop.end:) else()
+   u16 C = Kernel.memory.read16(LongName + usize(I) * 2):
+   if[Ended] (
+    if[C != 65535] (feed(0):) else()
+   ) else if[C == 0] (Ended = alive:) else (
+    if[C == 65535 or C < 32 or C == 47 or C == 92 or N >= 255] (feed(0):) else()
+    if[C > 126] (C = 63:) else()
+    Kernel.memory.write8(Name + usize(N), u8(C)):
+    N = N + 1:
+   )
+   I = I + 1:
+  )
+  feed(N):
+ )
+
+ silent brain CacheName[usize Src, u8 Attr] (
+  usize Dest = Data + 2048 + usize(Entries) * 32:
+  usize Name = Names + usize(Entries) * 256:
+  Kernel.memory.write64(Dest + 8, 0):
+  u32 Written = Function.call(Storage.Fat:Volume:FinishLong [Src, Name]):
+  if[Written == 0] (
+   usize I = 0:
+   loop (
+    if[I >= 11] (loop.end:) else()
+    u8 Ch = Kernel.memory.read8(Src + I):
+    if[Ch != 32] (
+     if[I == 8] (Kernel.memory.write8(Name + usize(Written), 46): Written = Written + 1:) else()
+     if[Ch < 33 or Ch > 126] (Ch = 63:) else()
+     u8 CaseFlags = Kernel.memory.read8(Src + 12):
+     if[Ch >= 65 and Ch <= 90 and ((I < 8 and Kernel.bits.and(CaseFlags,8) != 0) or (I >= 8 and Kernel.bits.and(CaseFlags,16) != 0))] (Ch = Ch + 32:) else()
+     Kernel.memory.write8(Name + usize(Written), Ch):
+     Written = Written + 1:
+    ) else()
+    I = I + 1:
+   )
+  ) else()
+  Kernel.memory.write8(Name + usize(Written), 0):
+  if[Kernel.bits.and(Attr, 16) == 0] (
+   Kernel.memory.write8(Dest + 15, Function.call(Storage.Text:Ascii:PackageKind [Name, Written])):
+  ) else()
+  Kernel.memory.write8(Dest + 13, Kernel.bits.and(Attr, 16)):
+  u32 FirstCluster = Function.call(Storage.Fat:Volume:Word [Src - Data + 26]):
+  if[Clusters >= 65525] (
+   FirstCluster = FirstCluster + Function.call(Storage.Fat:Volume:Word [Src - Data + 20]) * 65536:
+  ) else()
+  Kernel.memory.write32(Dest + 16, FirstCluster):
+  Kernel.memory.write32(Dest + 20, Function.call(Storage.Fat:Volume:Dword [Src - Data + 28])):
+  u8 E0 = Kernel.memory.read8(Src + 8):
+  u8 E1 = Kernel.memory.read8(Src + 9):
+  u8 E2 = Kernel.memory.read8(Src + 10):
+  if[(E0 == 84 or E0 == 116) and (E1 == 88 or E1 == 120) and (E2 == 84 or E2 == 116) and Kernel.bits.and(Attr, 16) == 0] (
+   Kernel.memory.write8(Dest + 14, 1):
+  ) else()
+  Entries = Entries + 1:
+ )
+
+ // Return 0 on read failure, 1 to continue, 2 for a complete or capped listing.
+ silent u32 ReadEntries[u32 Sector, u32 Slots] (
+  if[not Function.call(Storage.Block:Media:ReadSector [Sector, Page])] (feed(0):) else()
+  u32 Index = 0:
+  loop (
+   if[Index >= Slots] (loop.end:) else()
+   usize Src = Data + usize(Index) * 32:
+   u8 First = Kernel.memory.read8(Src):
+   if[First == 0] (feed(2):) else()
+   u8 Attr = Kernel.memory.read8(Src + 11):
+   if[Attr == 15 and First != 0xe5] (
+    Function.call(Storage.Fat:Volume:ReadLong [Src]):
+   ) else (
+    if[First != 0xe5 and First != 46 and First != 32 and Kernel.bits.and(Attr, 0xc8) == 0] (
+     if[SkipEntries != 0] (SkipEntries = SkipEntries - 1:) else (
+      if[Entries >= 64] (Limited = alive: NextPage = alive: feed(2):) else()
+      Function.call(Storage.Fat:Volume:CacheName [Src, Attr]):
+     )
+    ) else()
+    Fragments = 0:
+   )
+   Index = Index + 1:
+  )
+  feed(1):
+ )
+
+ u32 DirectoryCluster = 0:
+ noticed u64 FolderKey[u32 Index] (
+  if[not Function.call(Storage.Fat:Volume:IsDirectory [Index])] (feed(0):) else()
+  feed(u64(Kernel.memory.read32(Data + 2048 + usize(Index) * 32 + 16))):
+ )
+ noticed status ListFolder[u64 Key] (
+  feed(Function.call(Storage.Fat:Volume:ListPage [Key,0])):
+ )
+ noticed status ListPage[u64 Key,u32 OffsetEntries] (
+  SkipEntries = OffsetEntries: NextPage = dead:
+  DirectoryCluster = u32(Key): Entries = 0: Limited = dead: Fragments = 0:
+  if[DirectoryCluster == 0 and FixedEntries != 0] (
+   u32 Left = FixedEntries:
+   u32 Offset = 0:
+   loop (
+    if[Left == 0] (feed(alive):) else()
+    if[Offset >= 256] (Limited = alive: feed(alive):) else()
+    u32 Slots = 16:
+    if[Left < 16] (Slots = Left:) else()
+    u32 Result = Function.call(Storage.Fat:Volume:ReadEntries [RootSector + Offset, Slots]):
+    if[Result != 1] (feed(Result == 2):) else()
+    Left = Left - Slots:
+    Offset = Offset + 1:
+   )
+  ) else()
+  // FAT32 root directories can span fragmented clusters. Limit work on one
+  // refresh and reject cycles before reading a cluster for the second time.
+  u32 Current = DirectoryCluster:
+  if[Current == 0] (Current = RootCluster:) else()
+  u32 Visited = 0:
+  u32 Scanned = 0:
+  loop (
+   if[Current < 2 or Current > Clusters + 1 or Current >= 0x0ffffff0] (feed(dead):) else()
+   u32 I = 0:
+   loop (
+    if[I >= Visited] (loop.end:) else()
+    if[Kernel.memory.read32(Data + 512 + usize(I) * 4) == Current] (feed(dead):) else()
+    I = I + 1:
+   )
+   if[Visited >= 256] (Limited = alive: feed(alive):) else()
+   Kernel.memory.write32(Data + 512 + usize(Visited) * 4, Current):
+   Visited = Visited + 1:
+   u32 Base = FirstData + (Current - 2) * ClusterSize:
+   u32 Offset = 0:
+   loop (
+    if[Offset >= ClusterSize] (loop.end:) else()
+    if[Scanned >= 256] (Limited = alive: feed(alive):) else()
+    u32 Result = Function.call(Storage.Fat:Volume:ReadEntries [Base + Offset, 16]):
+    if[Result != 1] (feed(Result == 2):) else()
+    Offset = Offset + 1:
+    Scanned = Scanned + 1:
+   )
+   Current = Function.call(Storage.Fat:Volume:NextCluster [Current]):
+   if[Current == 0xffffffff] (feed(alive):) else()
+  )
+  feed(dead):
+ )
+
+ noticed status Mount[u32 Base, u32 Length] (
+  Entries = 0:
+  Fragments = 0:
+  PreviewBytes = 0:
+  MoreText = dead:
+  Ready = dead:
+  Limited = dead:
+  if[Page == 0] (
+   Page = Function.call(Memory:Dma:Allocate [24576, 4096]):
+   if[Page == 0] (feed(dead):) else()
+   Data = Function.call(Memory:Dma:Virtual [Page]):
+   Names = Data + 4096: LongName = Names + 16384:
+  ) else()
+  if[not Function.call(Storage.Block:Media:ReadSector [Base, Page])] (feed(dead):) else()
+  if[not Function.call(Storage.Fat:Volume:Layout [Base, Length])] (feed(dead):) else()
+  VolumeBase = Base: VolumeLength = Length:
+  Ready = Function.call(Storage.Fat:Volume:ListFolder [0]):
+  if[not Ready] (Entries = 0: Limited = dead:) else()
+  feed(Ready):
+ )
+
+ // Preview reads at most 240 bytes, within the first sector. Validate the
+ // first FAT link as well as the cluster extent before exposing its contents.
+ noticed status IsText[u32 Index] (
+  if[Index >= Entries] (feed(dead):) else()
+  feed(Kernel.memory.read8(Data + 2048 + usize(Index) * 32 + 14) == 1):
+ )
+ noticed u32 PreviewSize[] (feed(PreviewBytes):)
+ noticed status PreviewClipped[] (feed(MoreText):)
+
+ silent u32 NextCluster[u32 Cluster] (
+  u32 Bits = 32:
+  u32 ReservedValue = 0x0ffffff0:
+  if[Clusters < 65525] (Bits = 16: ReservedValue = 0xfff0:) else()
+  if[Clusters < 4085] (Bits = 12: ReservedValue = 0xff0:) else()
+  if[Cluster < 2 or Cluster > Clusters + 1 or Cluster >= ReservedValue] (feed(0):) else()
+  u32 ByteIndex = u32(u64(Cluster) * Bits / 8):
+  u32 Lba = FatStart + ByteIndex / 512:
+  usize InSector = usize(ByteIndex % 512):
+  if[not Function.call(Storage.Block:Media:ReadSector [Lba, Page])] (feed(0):) else()
+  u32 Next = 0:
+  if[Bits == 32] (
+   Next = Kernel.bits.and(Function.call(Storage.Fat:Volume:Dword [InSector]), 0x0fffffff):
+  ) else (
+   if[InSector == 511] (
+    // Only FAT12 may straddle a sector. Layout checked the whole FAT size.
+    Next = Kernel.memory.read8(Data + 511):
+    if[not Function.call(Storage.Block:Media:ReadSector [Lba + 1, Page])] (feed(0):) else()
+    Next = Next + u32(Kernel.memory.read8(Data)) * 256:
+   ) else (Next = Function.call(Storage.Fat:Volume:Word [InSector]):)
+   if[Bits == 12] (
+    if[Cluster % 2 == 1] (Next = Next / 16:) else()
+    Next = Kernel.bits.and(Next, 0xfff):
+   ) else()
+  )
+  if[Next >= ReservedValue + 8] (feed(0xffffffff):) else()
+  if[Next >= 2 and Next <= Clusters + 1 and Next < ReservedValue and Next != Cluster] (feed(Next):) else()
+  feed(0):
+ )
+
+ noticed u8 PackageKind[u32 Index] (
+  if[Index >= Entries] (feed(0):) else()
+  feed(Kernel.memory.read8(Data + 2048 + usize(Index) * 32 + 15)):
+ )
+ // Read at most Limit bytes into sector-rounded DMA storage. Return the
+ // complete on-disk file length so the caller can validate member bounds.
+ noticed u64 PackagePrefix[u32 Index, usize Destination, u32 Limit] (
+  feed(Function.call(Storage.Fat:Volume:ReadPrefix [Index,Function.call(Memory:Dma:Virtual [Destination]),Limit])):
+ )
+ noticed u64 ReadPrefix[u32 Index, usize Destination, u32 Limit] (
+  if[not Ready or Destination == 0 or Limit == 0 or Limit > 4194816 or Function.call(Storage.Fat:Volume:PackageKind [Index]) == 0] (feed(0):) else()
+  usize Record = Data + 2048 + usize(Index) * 32:
+  u32 Cluster = Kernel.memory.read32(Record + 16):
+  u32 Size = Kernel.memory.read32(Record + 20):
+  if[Size == 0 or u64(Size) > u64(Clusters) * ClusterSize * 512] (feed(0):) else()
+  u32 Take = Limit:
+  if[Take > Size] (Take = Size:) else()
+  u32 Offset = 0:
+  loop (
+   u32 Next = Function.call(Storage.Fat:Volume:NextCluster [Cluster]):
+   if[Next == 0] (feed(0):) else()
+   // Every cluster visited must have the successor expected by the file
+   // size, including the final cluster of a standalone package.
+   status Final = u64(Offset) + u64(ClusterSize) * 512 >= u64(Size):
+   if[(Next == 0xffffffff and not Final) or (Next != 0xffffffff and Final)] (feed(0):) else()
+   u32 Lba = FirstData + (Cluster - 2) * ClusterSize:
+   u32 I = 0:
+   loop (
+    if[I >= ClusterSize or Offset >= Take] (loop.end:) else()
+    if[not Function.call(Storage.Block:Io:Transfer [0,Lba + I,Destination + usize(Offset)])] (feed(0):) else()
+    Offset = Offset + 512: I = I + 1:
+   )
+   if[Offset >= Take] (feed(u64(Size)):) else()
+   Cluster = Next:
+  )
+  feed(0):
+ )
+ noticed u32 ReadPackage[u32 Index, usize Destination, u32 Capacity] (
+  if[Index >= Entries] (feed(0):) else()
+  u32 Length = Kernel.memory.read32(Data + 2048 + usize(Index) * 32 + 20):
+  if[Length > Capacity] (feed(0):) else()
+  feed(u32(Function.call(Storage.Fat:Volume:PackagePrefix [Index,Destination,Length]))):
+ )
+ noticed status OpenText[u32 Index] (
+  PreviewBytes = 0:
+  MoreText = dead:
+  if[not Ready or not Function.call(Storage.Fat:Volume:IsText [Index])] (feed(dead):) else()
+  if[Function.call(Storage.Block:Media:StorageCount []) == 0] (feed(dead):) else()
+  usize Record = Data + 2048 + usize(Index) * 32:
+  u32 Cluster = Kernel.memory.read32(Record + 16):
+  u32 Size = Kernel.memory.read32(Record + 20):
+  if[Size == 0] (feed(alive):) else()
+  if[u64(Size) > u64(Clusters) * ClusterSize * 512] (feed(dead):) else()
+  u32 Next = Function.call(Storage.Fat:Volume:NextCluster [Cluster]):
+  if[Next == 0 or (Next == 0xffffffff and Size > ClusterSize * 512)] (feed(dead):) else()
+  u32 Lba = FirstData + (Cluster - 2) * ClusterSize:
+  if[not Function.call(Storage.Block:Media:ReadSector [Lba, Page])] (feed(dead):) else()
+  PreviewBytes = Size:
+  if[PreviewBytes > 240] (PreviewBytes = 240: MoreText = alive:) else()
+  usize I = 0:
+  loop (
+   if[I >= usize(PreviewBytes)] (loop.end:) else()
+   Kernel.memory.write8(Data + 1600 + I, Kernel.memory.read8(Data + I)):
+   I = I + 1:
+  )
+  feed(alive):
+ )
+
+ // Names containing a replacement glyph cannot be used as write identities.
+ noticed status ExactName[u32 Index] (
+  if[not Ready or Index >= Entries] (feed(dead):) else()
+  usize Ptr = Names + usize(Index) * 256:
+  u32 N = 0:
+  loop (
+   if[N >= 256] (feed(dead):) else()
+   u8 C = Kernel.memory.read8(Ptr + usize(N)):
+   if[C == 0] (feed(N != 0):) else()
+   if[C < 32 or C > 126 or C == 63] (feed(dead):) else()
+   N = N + 1:
+  )
+  feed(dead):
+ )
+ noticed u32 ReadTextInto[u32 Index, usize Destination, u32 Capacity] (
+  if[not Function.call(Storage.Fat:Volume:IsText [Index])] (feed(0xffffffff):) else()
+  feed(Function.call(Storage.Fat:Volume:ReadInto [Index,Destination,Capacity])):
+ )
+ noticed u64 LogicalBytes[u32 Index] (
+  if[Index >= Entries or Function.call(Storage.Fat:Volume:IsDirectory [Index])] (feed(0xffffffffffffffff):) else()
+  feed(u64(Kernel.memory.read32(Data + 2048 + usize(Index) * 32 + 20))):
+ )
+ noticed u32 FileSize[u32 Index] (
+  if[not Function.call(Storage.Fat:Volume:ExactName [Index]) or Function.call(Storage.Fat:Volume:IsDirectory [Index])] (feed(0xffffffff):) else()
+  feed(Kernel.memory.read32(Data + 2048 + usize(Index) * 32 + 20)):
+ )
+ noticed u32 ReadInto[u32 Index, usize Destination, u32 Capacity] (
+  u32 Size = Function.call(Storage.Fat:Volume:FileSize [Index]):
+  if[Size == 0xffffffff] (feed(0xffffffff):) else()
+  u32 Current = Kernel.memory.read32(Data + 2048 + usize(Index) * 32 + 16):
+  if[Size > Capacity or (Destination == 0 and Size != 0)] (feed(0xffffffff):) else()
+  if[Size == 0] (
+   if[Current == 0] (feed(0):) else(feed(0xffffffff):)
+  ) else()
+  u32 Offset = 0:
+  loop (
+   u32 Next = Function.call(Storage.Fat:Volume:NextCluster [Current]):
+   if[Next == 0] (feed(0xffffffff):) else()
+   u32 Base = FirstData + (Current - 2) * ClusterSize:
+   u32 I = 0:
+   loop (
+    if[I >= ClusterSize or Offset == Size] (loop.end:) else()
+    if[not Function.call(Storage.Block:Media:ReadSector [Base + I, Page])] (feed(0xffffffff):) else()
+    u32 N = Size - Offset:
+    if[N > 512] (N = 512:) else()
+    u32 J = 0:
+    loop (
+     if[J >= N] (loop.end:) else()
+     Kernel.memory.write8(Destination + usize(Offset + J),Kernel.memory.read8(Data + usize(J))):
+     J = J + 1:
+    )
+    Offset = Offset + N: I = I + 1:
+   )
+   if[Offset == Size] (
+    if[Next == 0xffffffff] (feed(Size):) else(feed(0xffffffff):)
+   ) else()
+   if[Next == 0xffffffff] (feed(0xffffffff):) else()
+   Current = Next:
+  )
+  feed(0xffffffff):
+ )
+ silent status CanSave[u32 Base, u32 Length] import[zos_fat_writable]:
+ silent status Store[u32 Base, u32 Length, u32 Directory, usize Name, u32 NameBytes, usize Contents, u32 Bytes, status Replace] import[zos_fat_save_in]:
+ noticed status Writable[] (
+  feed(Ready and Function.call(Storage.Block:Io:Writable []) and Function.call(Storage.Fat:Volume:CanSave [VolumeBase,VolumeLength])):
+ )
+ noticed status Save[usize Name,u32 NameBytes,usize Content,u32 Bytes,status Replace] (
+  if[not Ready or not Function.call(Storage.Block:Io:Writable [])] (feed(dead):) else()
+  feed(Function.call(Storage.Fat:Volume:Store [VolumeBase,VolumeLength,DirectoryCluster,Name,NameBytes,Content,Bytes,Replace])):
+ )
+
+ noticed brain DrawName[u32 Index, usize X, usize Y, u32 Color, usize Scale] (
+  usize Right = Kernel.boot.framebufferWidth():
+  if[Scale == 0 or X >= Right or Right - X <= 106] (feed:) else()
+  usize Fit = (Right - X - 106) / (6 * Scale):
+  u32 Column = 0:
+  loop (
+   if[usize(Column) >= Fit] (loop.end:) else()
+   u8 Ch = Function.call(Storage.Fat:Volume:NameChar [Index, Column]):
+   if[Ch == 0] (loop.end:) else()
+   Function.call(Storage.Text:Ascii:DrawGlyph [Ch, X + usize(Column) * 6 * Scale, Y, Color, Scale]):
+   Column = Column + 1:
+  )
+ )
+
+ noticed brain DrawPreview[usize X, usize Y, u32 Color, u32 Size, u32 Width, u32 Rows] (
+  Function.call(Storage.Text:Ascii:Preview [Data + 1600, PreviewBytes, X, Y, Color, Size, Width, Rows]):
+ )
+)

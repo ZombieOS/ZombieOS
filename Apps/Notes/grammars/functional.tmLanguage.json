@@ -1,0 +1,58 @@
+{
+  "name": "functional",
+  "scopeName": "source.functional",
+  "fileTypes": [
+    "hs",
+    "lhs",
+    "ml",
+    "mli",
+    "fs",
+    "fsx",
+    "elm"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": "--.*$"
+    },
+    {
+      "name": "comment.block",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.functional",
+      "match": "\\b(?:and|as|case|class|data|deriving|do|else|end|fun|function|if|import|in|instance|let|match|module|of|open|rec|return|then|type|val|where|with|yield)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

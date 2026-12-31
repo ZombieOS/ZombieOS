@@ -1,0 +1,366 @@
+zsharp = type.script
+
+noticed room Networks[] (
+ u32 Focus = 0:
+ u32 First = 0:
+ u32 Rows = 1:
+ u32 Editing = 0: // 1 confirm open network, 2 enter WPA2 passphrase
+ u32 Length = 0:
+ usize Secret = 0:
+ status Scanned = dead:
+ u32 PromptError = 0: // 1 invalid length, 2 station could not start
+ u32 Light = 0xedf8e9:
+ u32 Muted = 0xa2b7a6:
+
+ noticed status Prompt[] (feed(Editing != 0):)
+ silent status Using8851be[] (
+  feed(Function.call(Drivers.Wireless:Radio:Using8851be []) and not Function.call(Drivers.UsbWifi:Adapter:Present []) and not Function.call(Drivers.UsbNet:Tether:Wireless [])):
+ )
+ noticed brain Cancel[] (
+  if[Secret != 0] (
+   usize I = 0:
+   loop (
+    if[I >= 64] (loop.end:) else()
+    Kernel.memory.write8(Secret + I,0):
+    I = I + 1:
+   )
+  ) else()
+  if[Editing != 0] (Function.call(Input:Keys:Reset []):) else()
+  Editing = 0: Length = 0: PromptError = 0:
+ )
+ // IPv4 stores octets in network numeric order.
+ silent brain DrawAddress[u32 Address, usize X, usize Y] (
+  u32 I = 0: usize Right = X + 155:
+  loop (
+   if[I == 4] (loop.end:) else()
+   u32 Octet = Kernel.bits.and(Kernel.bits.shiftRight(Address,(3 - I) * 8),u32(255)):
+   if[Octet >= 100] (X = X + usize(Function.call(Font:Ui:Glyph [u8(48 + Octet / 100),X,Y,Light,13,Right])):) else()
+   if[Octet >= 10] (X = X + usize(Function.call(Font:Ui:Glyph [u8(48 + Octet / 10 % 10),X,Y,Light,13,Right])):) else()
+   X = X + usize(Function.call(Font:Ui:Glyph [u8(48 + Octet % 10),X,Y,Light,13,Right])):
+   I = I + 1:
+   if[I < 4] (X = X + usize(Function.call(Font:Ui:Glyph [46,X,Y,Light,13,Right])):) else()
+  )
+ )
+ // The selected scan row can remain set during reassociation. Only the
+ // station's linked state identifies a network that is currently connected.
+ noticed brain Connection[usize X, usize Y, usize Right] (
+  u32 State = Function.call(Drivers.Station:Client:Stage []):
+  if[State == 0 and Function.call(Drivers.UsbWifi:Adapter:Present [])] (
+   Kernel.graphics.text(X,Y,"Realtek RTL8821CU / RTL8811CU",Light,15):
+   u32 Step = Function.call(Drivers.UsbWifi:Adapter:Stage []):
+   if[Step > 1] (
+    Kernel.graphics.text(X,Y + 19,"USB radio initialization stopped at step",Muted,13):
+    Kernel.graphics.number(X + 232,Y + 19,u64(Step),Muted,13):
+   ) else (Kernel.graphics.text(X,Y + 19,"Select Scan nearby to start the radio",Muted,13):)
+   feed:
+  ) else()
+  if[State == 0 and Function.call(WifiPci:Factory:Selected [])] (
+   Function.call(WifiPci:Factory:Connection [X,Y]): feed:
+  ) else()
+  if[State == 0 and Function.call(WifiSettings:Networks:Using8851be [])] (
+   Kernel.graphics.text(X,Y,"Realtek RTL8851BE",Light,15):
+   u32 Board = Function.call(Drivers.Wireless:Radio:Stage8851be []):
+   if[Board == 7] (Kernel.graphics.text(X,Y + 19,"Radio initialization incomplete",Muted,13):) else if[Board >= 2] (
+    Kernel.graphics.text(X,Y + 19,"Adapter initialization incomplete",Muted,13):
+   ) else (Kernel.graphics.text(X,Y + 19,"Select Scan nearby to start the radio",Muted,13):)
+   feed:
+  ) else()
+  if[State == 6] (
+   Function.call(WifiSettings:Networks:Name [Function.call(Drivers.Station:Client:Selected []),X,Y,Right]):
+  ) else if[State >= 3 and State <= 5] (
+   Kernel.graphics.text(X,Y,"Connecting...",Light,15):
+  ) else (
+   Kernel.graphics.text(X,Y,"Disconnected",Light,15):
+  )
+  Y = Y + 19:
+  if[State == 0] (
+   u32 Radio = Function.call(Drivers.Wireless:Radio:Stage []):
+   u32 Failure = Function.call(Drivers.Wireless:Radio:InitializationError []):
+   if[Failure != 0] (
+    Kernel.graphics.text(X,Y,"Radio initialization failed",Muted,13):
+    Kernel.graphics.number(X + 159,Y,u64(Failure),Muted,13): feed:
+   ) else()
+   if[Radio == 0] (Kernel.graphics.text(X,Y,"No supported Wi-Fi radio",Muted,13):) else if[Radio == 1] (
+    Kernel.graphics.text(X,Y,"Select Scan nearby to start the radio",Muted,13):
+   ) else if[Radio == 2] (
+    Kernel.graphics.text(X,Y,"PCI register access unavailable",Muted,13):
+   ) else if[Radio == 3] (Kernel.graphics.text(X,Y,"Hardware initialization failed",Muted,13):) else if[Radio == 4] (
+    Kernel.graphics.text(X,Y,"Calibration read / radio offline",Muted,13):
+   ) else if[Radio == 5] (Kernel.graphics.text(X,Y,"DMA rings ready / radio offline",Muted,13):) else if[Radio == 6] (
+    Kernel.graphics.text(X,Y,"Firmware ready / radio offline",Muted,13):
+   ) else (Kernel.graphics.text(X,Y,"Detected / radio offline",Muted,13):)
+  ) else if[State == 1 and not Function.call(Drivers.Station:Client:CanJoin [])] (
+   Kernel.graphics.text(X,Y,"2.4 GHz passive scan",Muted,13):
+  ) else if[State == 1] (
+   if[Scanned and Function.call(Drivers.Station:Client:Count []) == 0] (Kernel.graphics.text(X,Y,"No networks found",Muted,13):) else (
+    Kernel.graphics.text(X,Y,"Ready to connect",Muted,13):
+   )
+  ) else if[State == 2] (Kernel.graphics.text(X,Y,"Scanning for networks...",Muted,13):) else if[State == 3] (
+   Kernel.graphics.text(X,Y,"Authenticating...",Muted,13):
+  ) else if[State == 4] (Kernel.graphics.text(X,Y,"Associating...",Muted,13):) else if[State == 5] (
+   Kernel.graphics.text(X,Y,"Securing connection...",Muted,13):
+  ) else if[State == 6] (
+   if[Function.call(Drivers.Network:IPv4:ActiveLink []) == 3 and Function.call(Drivers.Network:IPv4:Address []) != 0] (
+    Kernel.graphics.text(X,Y,"Connected",Light,13):
+    Function.call(WifiSettings:Networks:DrawAddress [Function.call(Drivers.Network:IPv4:Address []),X + 77,Y]):
+   ) else (Kernel.graphics.text(X,Y,"Connected / waiting for IPv4",Muted,13):)
+  ) else (
+   u32 Why = Function.call(Drivers.Station:Client:Reason []):
+   if[Why == 2] (Kernel.graphics.text(X,Y,"Connection timed out",Muted,13):) else if[Why == 3] (
+    Kernel.graphics.text(X,Y,"Access point rejected connection",Muted,13):
+   ) else if[Why == 4] (Kernel.graphics.text(X,Y,"Check the Wi-Fi password",Muted,13):) else if[Why == 5] (
+    Kernel.graphics.text(X,Y,"Unsupported network security",Muted,13):
+   ) else if[Why == 6] (Kernel.graphics.text(X,Y,"Network changed. Scan again.",Muted,13):) else (
+    Kernel.graphics.text(X,Y,"Radio failed. Try scanning again.",Muted,13):
+   )
+  )
+ )
+ silent brain Name[u32 Index, usize X, usize Y, usize Right] (
+  u32 I = 0:
+  loop (
+   if[I == 32] (loop.end:) else()
+   u8 Ch = Function.call(Drivers.Station:Client:NameChar [Index,I]):
+   if[Ch == 0] (loop.end:) else()
+   u32 W = Function.call(Font:Ui:Glyph [Ch,X,Y,Light,15,Right]):
+   if[W == 0] (feed:) else()
+   X = X + usize(W): I = I + 1:
+  )
+  if[I == 0] (Kernel.graphics.text(X,Y,"Hidden network",Muted,14):) else()
+ )
+ silent brain Button[usize X, usize Y, usize W] (
+  Function.call(Taskbar:Chrome:Round [X,Y,W,29,0x355242]):
+ )
+ noticed brain Draw[usize X, usize Y, usize W, usize H, u32 Accent] (
+  usize L = X + 20: usize Right = X + W - 20:
+  u32 State = Function.call(Drivers.Station:Client:Stage []):
+  u32 Count = Function.call(Drivers.Station:Client:Count []):
+  if[Editing != 0 and (Focus >= Count or (State != 1 and State != 7))] (Function.call(WifiSettings:Networks:Cancel []):) else()
+  Kernel.graphics.text(L,Y + 98,"Wi-Fi networks",Light,20):
+  Function.call(WifiSettings:Networks:Connection [L,Y + 127,Right]):
+  if[State == 0 and Function.call(WifiPci:Factory:Selected [])] (
+   Function.call(WifiPci:Factory:Draw [L,Y,Right]): feed:
+  ) else()
+  if[State == 0 and Function.call(WifiSettings:Networks:Using8851be [])] (
+   Function.call(WifiSettings:Networks:Button [Right - 145,Y + 94,145]):
+   Kernel.graphics.text(Right - 134,Y + 101,"Scan nearby   (S)",Light,14):
+   Kernel.graphics.text(L,Y + 174,"PCI 10EC:B851",Muted,13):
+   u32 Cut = Function.call(Drivers.Wireless:Radio:Silicon8851be []):
+   if[Cut != 0] (
+    Kernel.graphics.text(L + 102,Y + 174,"Silicon cut",Muted,13):
+    Kernel.graphics.number(L + 168,Y + 174,u64(Cut - 1),Muted,13):
+   ) else()
+   u32 Board = Function.call(Drivers.Wireless:Radio:Stage8851be []):
+   if[Board == 7] (
+    Kernel.graphics.text(L + 212,Y + 174,"RFE",Muted,13):
+    Kernel.graphics.number(L + 244,Y + 174,u64(Function.call(Drivers.Wireless:Radio:Board8851be [6])),Muted,13):
+   ) else()
+   if[Board == 2] (Kernel.graphics.text(L,Y + 201,"PCI power or register access failed.",Muted,14):) else if[Board == 3] (
+    Kernel.graphics.text(L,Y + 201,"Could not read silicon revision.",Muted,14):
+   ) else if[Board == 4] (Kernel.graphics.text(L,Y + 201,"Radio power-up failed.",Muted,14):) else if[Board == 5] (
+    Kernel.graphics.text(L,Y + 201,"Could not read factory configuration.",Muted,14):
+   ) else if[Board == 6] (Kernel.graphics.text(L,Y + 201,"Invalid factory MAC address.",Muted,14):) else if[Board == 8] (
+    Kernel.graphics.text(L,Y + 201,"Radio power-down failed.",Muted,14):
+   ) else if[Board == 7] (
+    Kernel.graphics.text(L,Y + 201,"Factory MAC",Light,14):
+    usize Pos = L + 94: u32 I = 0:
+    loop (
+     if[I == 6] (loop.end:) else()
+     u32 Byte = Function.call(Drivers.Wireless:Radio:Board8851be [I]):
+     u32 N = 0:
+     loop (
+      u32 Digit = Byte / 16:
+      if[N == 1] (Digit = Byte % 16:) else()
+      if[Digit > 9] (Digit = Digit + 55:) else (Digit = Digit + 48:)
+      Pos = Pos + usize(Function.call(Font:Ui:Glyph [u8(Digit),Pos,Y + 201,Light,14,Right])):
+      if[N == 1] (loop.end:) else()
+      N = 1:
+     )
+     I = I + 1:
+     if[I < 6] (Pos = Pos + usize(Function.call(Font:Ui:Glyph [58,Pos,Y + 201,Light,14,Right])):) else()
+    )
+    u32 PacketMemory = Function.call(Drivers.Wireless:Radio:Board8851be [11]):
+    u32 Rom = Function.call(Drivers.Wireless:Radio:Board8851be [10]):
+    if[PacketMemory == 2 or PacketMemory == 3] (Kernel.graphics.text(L,Y + 222,"On-card packet memory did not become ready.",Muted,14):) else if[PacketMemory == 4 or PacketMemory == 5] (
+     Kernel.graphics.text(L,Y + 222,"Could not initialize firmware command queue.",Muted,14):
+    ) else if[Rom == 1] (Kernel.graphics.text(L,Y + 222,"Packet memory ready. WLAN boot ROM responded.",Muted,14):) else if[Rom == 2] (
+     Kernel.graphics.text(L,Y + 222,"WLAN boot ROM handshake failed.",Muted,14):
+    ) else()
+   ) else()
+   u32 Step = Function.call(Drivers.Wireless:Radio:Board8851be [12]):
+   if[Step == 1] (Kernel.graphics.text(L,Y + 248,"No usable PCI DMA mapping",Muted,14):) else if[Step == 2] (
+    Kernel.graphics.text(L,Y + 248,"No matching firmware for this board",Muted,14):
+   ) else if[Step == 3 or Step == 4] (Kernel.graphics.text(L,Y + 248,"PCI transfer queues failed to start",Muted,14):) else if[Step == 5] (
+    Kernel.graphics.text(L,Y + 248,"WLAN boot ROM did not respond",Muted,14):
+   ) else if[Step == 6] (Kernel.graphics.text(L,Y + 248,"Firmware download failed",Muted,14):) else if[Step == 7 or Step == 8] (
+    Kernel.graphics.text(L,Y + 248,"Could not initialize the baseband or MAC",Muted,14):
+   ) else if[Step == 9] (Kernel.graphics.text(L,Y + 248,"Radio calibration failed",Muted,14):) else if[Step == 10] (
+    Kernel.graphics.text(L,Y + 248,"Receive queue unavailable",Muted,14):
+   ) else if[Step == 12] (Kernel.graphics.text(L,Y + 248,"Restart to reset the PCI controller",Muted,14):) else if[Step == 13] (
+    Kernel.graphics.text(L,Y + 248,"Could not start the station transmitter",Muted,14):
+   ) else()
+   if[(Step >= 2 and Step <= 10) or Step == 13] (
+    Kernel.graphics.text(L,Y + 270,"Driver step",Muted,13):
+    Kernel.graphics.number(L + 74,Y + 270,u64(Step),Muted,13):
+    Kernel.graphics.text(L + 105,Y + 270,"detail",Muted,13):
+    Kernel.graphics.number(L + 151,Y + 270,u64(Function.call(Drivers.Wireless:Radio:Board8851be [13])),Muted,13):
+   ) else()
+   feed:
+  ) else()
+  if[Editing != 0] (
+   Function.call(WifiSettings:Networks:Name [Focus,L,Y + 164,Right]):
+   if[Editing == 1] (Kernel.graphics.text(L,Y + 192,"Connect to this open network?",Light,15):) else (
+    Kernel.graphics.text(L,Y + 192,"Network password",Light,15):
+    Function.call(Taskbar:Chrome:Round [L,Y + 214,W - 40,32,0x24362a]):
+    usize P = L + 10: u32 I = 0:
+    loop (
+     if[I >= Length or P + 5 >= Right] (loop.end:) else()
+     Function.call(Taskbar:Chrome:Round [P,Y + 228,5,5,Light]):
+     P = P + 8: I = I + 1:
+    )
+   )
+   if[PromptError == 1] (Kernel.graphics.text(L,Y + 251,"Use 8 to 63 ASCII characters.",Muted,13):) else if[PromptError == 2] (
+    Kernel.graphics.text(L,Y + 251,"Could not start the connection.",Muted,13):
+   ) else()
+   Function.call(WifiSettings:Networks:Button [Right - 202,Y + H - 44,94]):
+   Function.call(WifiSettings:Networks:Button [Right - 98,Y + H - 44,98]):
+   Kernel.graphics.text(Right - 184,Y + H - 37,"Cancel",Light,14):
+   Kernel.graphics.text(Right - 84,Y + H - 37,"Connect",Light,14):
+   feed:
+  ) else()
+  if[(State == 0 and (Function.call(Drivers.Wireless:Radio:Stage []) == 1 or Function.call(Drivers.UsbWifi:Adapter:Present []))) or State == 1 or (State >= 3 and State <= 7)] (
+   Function.call(WifiSettings:Networks:Button [Right - 145,Y + 94,145]):
+   if[State == 6] (Kernel.graphics.text(Right - 131,Y + 101,"Disconnect   (D)",Light,14):) else if[State >= 3 and State <= 5] (
+    Kernel.graphics.text(Right - 131,Y + 101,"Cancel   (D)",Light,14):
+   ) else (Kernel.graphics.text(Right - 131,Y + 101,"Scan nearby   (S)",Light,14):)
+  ) else()
+  Rows = 1:
+  if[H > 232] (Rows = u32((H - 224) / 39): if[Rows == 0] (Rows = 1:) else()) else()
+  if[Count == 0] (First = 0: Focus = 0: feed:) else()
+  if[Focus >= Count] (Focus = Count - 1:) else()
+  if[Focus < First] (First = Focus:) else if[Focus >= First + Rows] (First = Focus + 1 - Rows:) else()
+  u32 I = 0:
+  loop (
+   if[I >= Rows or First + I >= Count] (loop.end:) else()
+   u32 Index = First + I: usize Top = Y + 174 + usize(I) * 39:
+   Kernel.graphics.rectangle(L,Top,W - 40,37,0x242f28):
+   if[Index == Focus] (Kernel.graphics.rectangle(L,Top,3,37,Accent):) else()
+   Function.call(WifiSettings:Networks:Name [Index,L + 12,Top + 10,Right - 226]):
+   u32 Security = Function.call(Drivers.Station:Client:Security [Index]):
+   if[Security == 0] (Kernel.graphics.text(Right - 215,Top + 10,"Open",Muted,14):) else if[Security == 1] (
+    Kernel.graphics.text(Right - 215,Top + 10,"WPA2 Personal",Muted,14):
+   ) else (Kernel.graphics.text(Right - 215,Top + 10,"Unsupported",Muted,14):)
+   if[State == 6 and Index == Function.call(Drivers.Station:Client:Selected [])] (
+    Kernel.graphics.text(Right - 75,Top + 10,"Joined",Light,14):
+   ) else if[Function.call(Drivers.Station:Client:Signal [Index]) != 0 or not Function.call(WifiSettings:Networks:Using8851be [])] (
+    Kernel.graphics.number(Right - 65,Top + 10,u64(Function.call(Drivers.Station:Client:Signal [Index])),Muted,14):
+    Kernel.graphics.text(Right - 36,Top + 10,"%",Muted,14):
+   ) else()
+   I = I + 1:
+  )
+  if[State == 1 or State == 2 or State == 7] (
+   if[Function.call(Drivers.Station:Client:CanJoin [])] (Kernel.graphics.text(L,Y + H - 26,"Click a network or select it and press Enter.",Muted,13):) else (
+    Kernel.graphics.text(L,Y + H - 26,"Receive only. Joining a network requires transmit support.",Muted,13):
+   )
+  ) else()
+  if[Count > Rows] (
+   Function.call(WifiSettings:Networks:Button [Right - 115,Y + H - 37,52]):
+   Function.call(WifiSettings:Networks:Button [Right - 56,Y + H - 37,56]):
+   Kernel.graphics.text(Right - 107,Y + H - 31,"Prev",Light,13):
+   Kernel.graphics.text(Right - 48,Y + H - 31,"Next",Light,13):
+  ) else()
+ )
+ noticed status Scan[] (
+  u32 State = Function.call(Drivers.Station:Client:Stage []):
+  status FirstScan = State == 0 and (Function.call(Drivers.UsbWifi:Adapter:Present []) or Function.call(Drivers.Wireless:Radio:Stage []) == 1 or Function.call(WifiSettings:Networks:Using8851be [])):
+  if[Editing != 0 or (not FirstScan and State != 1 and State != 7)] (feed(dead):) else()
+  if[not Function.call(Drivers.Station:Client:Scan [])] (feed(FirstScan):) else()
+  Scanned = alive: First = 0: Focus = 0: feed(alive):
+ )
+ noticed status Step[status Forward] (
+  if[Editing != 0] (feed(dead):) else()
+  u32 Count = Function.call(Drivers.Station:Client:Count []):
+  if[Forward and Focus + 1 < Count] (Focus = Focus + 1:) else if[not Forward and Focus > 0] (Focus = Focus - 1:) else (feed(dead):)
+  feed(alive):
+ )
+ noticed status Select[] (
+  if[Function.call(Drivers.Station:Client:Stage []) == 0 and Function.call(WifiPci:Factory:Selected [])] (
+   Function.call(WifiPci:Factory:Read []): feed(alive):
+  ) else()
+  if[not Function.call(Drivers.Station:Client:CanJoin [])] (feed(dead):) else()
+  u32 State = Function.call(Drivers.Station:Client:Stage []):
+  if[Editing != 0 or (State != 1 and State != 2 and State != 7) or Focus >= Function.call(Drivers.Station:Client:Count [])] (feed(dead):) else()
+  u32 Security = Function.call(Drivers.Station:Client:Security [Focus]):
+  if[Security > 1 or Function.call(Drivers.Station:Client:NameChar [Focus,0]) == 0] (feed(dead):) else()
+  if[Security == 1 and Secret == 0] (
+   usize P = Function.call(Memory:Dma:Allocate [64,8]):
+   if[P == 0] (feed(dead):) else()
+   Secret = Function.call(Memory:Dma:Virtual [P]):
+  ) else()
+  // Finish discovery at the chosen BSS so its index and security details stay
+  // stable while the user enters the passphrase.
+  if[State == 2 and not Function.call(Drivers.Station:Client:FinishScan [Focus])] (feed(dead):) else()
+  Editing = Security + 1: Length = 0: PromptError = 0:
+  Function.call(Input:Keys:Reset []): feed(alive):
+ )
+ silent brain Submit[] (
+  if[Editing == 2 and Length < 8] (PromptError = 1: feed:) else()
+  if[not Function.call(Drivers.Station:Client:Connect [Focus,Secret,Length])] (PromptError = 2: feed:) else()
+  Function.call(WifiSettings:Networks:Cancel []):
+ )
+ noticed status EditKey[u32 Ch] (
+  if[Editing == 0] (feed(dead):) else()
+  if[Ch == 27] (Function.call(WifiSettings:Networks:Cancel []): feed(alive):) else if[Ch == 13] (
+   Function.call(WifiSettings:Networks:Submit []): feed(alive):
+  ) else if[Editing == 2 and Ch == 8 and Length > 0] (
+   Length = Length - 1: Kernel.memory.write8(Secret + usize(Length),0): PromptError = 0: feed(alive):
+  ) else if[Editing == 2 and Ch >= 32 and Ch <= 126 and Length < 63] (
+   Kernel.memory.write8(Secret + usize(Length),u8(Ch)): Length = Length + 1: PromptError = 0: feed(alive):
+  ) else()
+  feed(dead):
+ )
+ noticed status Edit[] (
+  if[Editing == 0] (feed(dead):) else()
+  Function.call(Input:Keys:Update []):
+  status Changed = dead:
+  loop (
+   u32 Ch = Function.call(Input:Keys:Next []):
+   if[Ch == 0] (loop.end:) else()
+   if[Function.call(WifiSettings:Networks:EditKey [Ch])] (Changed = alive:) else()
+  )
+  feed(Changed):
+ )
+ noticed status Disconnect[] (
+  u32 State = Function.call(Drivers.Station:Client:Stage []):
+  if[State < 3 or State > 6] (feed(dead):) else()
+  Function.call(Drivers.Station:Client:Disconnect []): feed(alive):
+ )
+ noticed status Click[usize X, usize Y, usize W, usize H, usize MX, usize MY] (
+  usize Right = X + W - 20:
+  if[Editing != 0] (
+   if[MY >= Y + H - 44 and MY < Y + H - 15] (
+    if[MX >= Right - 202 and MX < Right - 108] (Function.call(WifiSettings:Networks:Cancel []): feed(alive):) else if[MX >= Right - 98 and MX < Right] (
+     Function.call(WifiSettings:Networks:Submit []): feed(alive):
+    ) else()
+   ) else()
+   feed(dead):
+  ) else()
+  if[MX >= Right - 145 and MX < Right and MY >= Y + 94 and MY < Y + 123] (
+   if[Function.call(Drivers.Station:Client:Stage []) == 0 and Function.call(WifiPci:Factory:Selected [])] (
+    Function.call(WifiPci:Factory:Read []): feed(alive):
+   ) else()
+   if[Function.call(WifiSettings:Networks:Disconnect [])] (feed(alive):) else()
+   feed(Function.call(WifiSettings:Networks:Scan [])):
+  ) else()
+  if[MY >= Y + H - 37 and MY < Y + H - 8 and Function.call(Drivers.Station:Client:Count []) > Rows] (
+   if[MX >= Right - 115 and MX < Right - 63] (feed(Function.call(WifiSettings:Networks:Step [dead])):) else if[MX >= Right - 56 and MX < Right] (
+    feed(Function.call(WifiSettings:Networks:Step [alive])):
+   ) else()
+  ) else()
+  if[MX < X + 20 or MX >= Right or MY < Y + 174 or MY >= Y + 174 + usize(Rows) * 39] (feed(dead):) else()
+  u32 Index = First + u32((MY - Y - 174) / 39):
+  if[Index >= Function.call(Drivers.Station:Client:Count [])] (feed(dead):) else()
+  Focus = Index:
+  status Opened = Function.call(WifiSettings:Networks:Select []):
+  feed(alive):
+ )
+)

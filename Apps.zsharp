@@ -1,0 +1,114 @@
+zsharp = type.script
+
+// Rendering and input use the same outer window bounds. The single-CPU
+// shell selects the owner before drawing or dispatching keyboard and mouse.
+noticed room Runtime[] (
+ usize Left = 0:
+ usize Top = 0:
+ usize Width = 0:
+ usize Height = 0:
+
+ silent u32 Native[u32 Op, usize A, u32 B, u32 C, u32 D, u32 E] import[zos_app_session]:
+
+ noticed brain Select[u8 Slot] (
+  u32 Ignored = Function.call(Apps:Runtime:Native [7, usize(Slot), 0, 0, 0, 0]):
+ )
+
+ noticed status Idle[u32 Milliseconds] (
+  feed(Function.call(Apps:Runtime:Native [14, usize(Milliseconds), 0, 0, 0, 0]) != 0):
+ )
+
+ noticed brain SetBounds[usize X, usize Y, usize W, usize H] (
+  Left = X: Top = Y: Width = W: Height = H:
+ )
+
+ noticed status Exists[] (
+  feed(Function.call(Apps:Runtime:Native [8, 0, 0, 0, 0, 0]) != 0):
+ )
+
+ noticed brain Open[usize Bytes, u32 Size, u8 Kind] (
+  u32 Result = Function.call(Apps:Runtime:Native [0, Bytes, Size, u32(Kind), 0, 0]):
+  if[Function.call(Apps:Runtime:Native [5, 0, 0, 0, 0, 0]) != 0] (
+   Function.call(Input:Keys:Reset []):
+  ) else()
+  if[Result == 1] (
+   Kernel.serial.write("ZOS_PACKAGE_OPEN kind="):
+   Kernel.serial.number(u64(Kind)):
+   Kernel.serial.write("\n"):
+  ) else()
+ )
+ noticed status OpenDocument[usize Bytes,u32 Size,u8 Kind,u32 Index] (
+  u32 Result = Function.call(Apps:Runtime:Native [15,Bytes,Size,u32(Kind),Index,0]):
+  if[Result != 0] (
+   Function.call(Input:Keys:Reset []):
+   Kernel.serial.write("ZOS_PACKAGE_OPEN kind="): Kernel.serial.number(u64(Kind)): Kernel.serial.write("\n"):
+  ) else()
+  feed(Result != 0):
+ )
+ noticed status CanClose[] (feed(Function.call(Apps:Runtime:Native [16,0,0,0,0,0]) != 0):)
+ noticed status HandlesEscape[] (feed(Function.call(Apps:Runtime:Native [17,0,0,0,0,0]) != 0):)
+
+ noticed usize PreferredWidth[] (
+  feed(usize(Function.call(Apps:Runtime:Native [12,0,0,0,0,0]))):
+ )
+ noticed usize PreferredHeight[] (
+  feed(usize(Function.call(Apps:Runtime:Native [13,0,0,0,0,0]))):
+ )
+
+ noticed brain Close[] (
+  if[not Function.call(Apps:Runtime:Exists [])] (feed:) else()
+  u32 Ignored = Function.call(Apps:Runtime:Native [4, 0, 0, 0, 0, 0]):
+  Kernel.serial.write("ZOS_PACKAGE_CLOSED\n"):
+ )
+
+ // Task Manager can inspect other windows while keyboard input stays routed
+ // to the foreground program.
+ noticed u32 OwnedBytes[u8 Slot] (
+  feed(Function.call(Apps:Runtime:Native [10, usize(Slot), 0, 0, 0, 0])):
+ )
+
+ noticed brain DrawName[u8 Slot, usize X, usize Y, usize Right] (
+  u32 Ignored = Function.call(Apps:Runtime:Native [11, usize(Slot), u32(X), u32(Y), u32(Right), 0]):
+ )
+
+ noticed brain DrawTitle[] (
+  if[Width < 196] (feed:) else()
+  u32 Ignored = Function.call(Apps:Runtime:Native [3, Left + 53, u32(Top + 10), u32(Left + Width - 142), 0, 0]):
+ )
+
+ noticed brain Draw[] (
+  if[Height <= 38] (feed:) else()
+  u32 Ignored = Function.call(Apps:Runtime:Native [2, Left, u32(Top + 38), u32(Width), u32(Height - 38), 0]):
+ )
+
+ silent status SendKeys[status Portable] (
+  Function.call(Input:Keys:UpdateApp []):
+  status Changed = dead:
+  loop (
+   if[Portable and Function.call(Apps:Runtime:Native [5,0,0,0,0,0]) != 2] (loop.end:) else()
+   u32 Ch = Function.call(Input:Keys:Next []):
+   if[Ch == 0] (loop.end:) else()
+   if[Function.call(Apps:Runtime:Native [6,usize(Ch),0,0,0,0]) != 0] (Changed = alive:) else()
+  )
+  feed(Changed):
+ )
+ noticed u32 Tick[u32 Keys, usize X, usize Y, status Click] (
+  u32 RelativeY = 0xffffffff:
+  u32 RelativeX = 0xffffffff:
+  if[X >= Left and X < Left + Width and Y >= Top + 38 and Y < Top + Height] (
+   RelativeX = u32(X - Left):
+   RelativeY = u32(Y - Top - 38):
+  ) else (Click = dead:)
+  u32 InputMode = Function.call(Apps:Runtime:Native [5,0,0,0,0,0]):
+  // Commit queued typing to the owning control before a click can move focus.
+  if[InputMode >= 2] (Function.call(Apps:Runtime:SendKeys [alive]):) else()
+  u32 Pointer = u32(Click):
+  if[InputMode >= 2 and Kernel.bits.and(Function.call(Drivers.Hid:Keyboard:Buttons []),u8(1)) != 0] (
+   Pointer = Pointer + 2:
+  ) else()
+  u32 Change = Function.call(Apps:Runtime:Native [1, usize(Keys), 16, RelativeX, RelativeY, Pointer]):
+  if[InputMode == 1 and Function.call(Apps:Runtime:SendKeys [dead])] (Change = 2:) else()
+  if[Change != 0 and Function.call(Apps:Runtime:Native [18,0,0,0,0,0]) != 0] (feed(3):) else()
+  feed(Change):
+ )
+)

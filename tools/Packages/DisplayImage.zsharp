@@ -1,0 +1,184 @@
+zsharp = type.script
+
+// Patch the x64 loader in Limine's FAT12 El Torito volume. All offsets are
+// checked against the caller's buffers before the first write.
+noticed room DisplayImage[] (
+    silent usize Entry[usize Start, usize Bytes, u64 Name, u32 Extension] (
+        usize Offset = 0:
+        loop (
+            if[Bytes - Offset < 32] (feed(0):) else()
+            usize At = Start + Offset:
+            u8 First = Kernel.ram.read8(At):
+            if[First == 0] (
+                if[Name == 0] (feed(At):) else(feed(0):)
+            ) else()
+            if[Name == Kernel.ram.read64(At) and Kernel.bits.and(Kernel.ram.read32(At + 8), u32(0xffffff)) == Extension] (
+                feed(At):
+            ) else()
+            Offset = Offset + 32:
+        )
+        feed(0):
+    )
+
+    silent usize Cluster[usize Data, usize Size, usize Limit, usize N] (
+        if[N < 2 or N >= Limit or N >= 0xff0] (feed(0):) else()
+        feed(Data + (N - 2) * Size):
+    )
+
+    silent usize Next[usize Fat, usize N] (
+        usize Pair = Kernel.ram.read16(Fat + N * 3 / 2):
+        if[N % 2 != 0] (Pair = Pair / 16:) else()
+        feed(Pair % 4096):
+    )
+
+    silent brain Link[usize Fat, usize FatBytes, usize Tables, usize N, usize To] (
+        usize Copy = 0:
+        loop (
+            if[Copy >= Tables] (loop.end:) else()
+            usize At = Fat + Copy * FatBytes + N * 3 / 2:
+            usize Value = Kernel.ram.read16(At):
+            if[N % 2 != 0] (Value = Value % 16 + To * 16:) else (Value = Value / 4096 * 4096 + To:)
+            Kernel.ram.write16(At, u16(Value)):
+            Copy = Copy + 1:
+        )
+    )
+
+    silent brain CopyBytes[usize Destination, usize Source, usize Length] (
+        usize I = 0:
+        loop (
+            if[I >= Length] (loop.end:) else()
+            Kernel.ram.write8(Destination + I, Kernel.ram.read8(Source + I)):
+            I = I + 1:
+        )
+    )
+
+    noticed u32 Patch[usize Image, usize ImageBytes, usize Shim, usize ShimBytes, usize Loader, usize LoaderBytes] export[zos_display_image] (
+        if[Image == 0 or Shim == 0 or Loader == 0 or ImageBytes < 512 or ShimBytes == 0 or LoaderBytes == 0] (feed(0):) else()
+        if[ImageBytes > 65535 * 512 or ShimBytes > ImageBytes or LoaderBytes > ImageBytes] (feed(0):) else()
+        if[Image + ImageBytes < Image or Shim + ShimBytes < Shim or Loader + LoaderBytes < Loader] (feed(0):) else()
+        if[Shim < Image + ImageBytes and Image < Shim + ShimBytes] (feed(0):) else()
+        if[Loader < Image + ImageBytes and Image < Loader + LoaderBytes] (feed(0):) else()
+        if[Kernel.ram.read16(Image + 11) != 512 or usize(Kernel.ram.read16(Image + 19)) * 512 != ImageBytes] (feed(0):) else()
+        usize Unit = usize(Kernel.ram.read8(Image + 13)) * 512:
+        usize Reserved = usize(Kernel.ram.read16(Image + 14)) * 512:
+        usize Tables = Kernel.ram.read8(Image + 16):
+        usize FatBytes = usize(Kernel.ram.read16(Image + 22)) * 512:
+        usize RootBytes = usize(Kernel.ram.read16(Image + 17)) * 32:
+        if[Unit == 0 or Reserved == 0 or Tables == 0 or FatBytes == 0 or RootBytes == 0] (feed(0):) else()
+        usize Root = Reserved + Tables * FatBytes:
+        usize FirstData = Root + (RootBytes + 511) / 512 * 512:
+        if[FirstData >= ImageBytes] (feed(0):) else()
+        usize Clusters = (ImageBytes - FirstData) / Unit:
+        usize Limit = Clusters + 2:
+        if[Clusters == 0 or Clusters >= 4085 or (Limit * 3 + 1) / 2 > FatBytes] (feed(0):) else()
+        usize Data = Image + FirstData:
+        usize Fat = Image + Reserved:
+
+        // The base and extension are the little-endian 8+3 FAT aliases.
+        usize Efi = Function.call(DisplayImage:DisplayImage:Entry [Image + Root, RootBytes, 0x2020202020494645, 0x202020]):
+        if[Efi == 0] (feed(0):) else()
+        if[Kernel.ram.read8(Efi + 11) != 16] (feed(0):) else()
+        usize EfiN = Kernel.ram.read16(Efi + 26):
+        usize EfiData = Function.call(DisplayImage:DisplayImage:Cluster [Data,Unit,Limit,EfiN]):
+        if[EfiData == 0] (feed(0):) else()
+        usize Boot = Function.call(DisplayImage:DisplayImage:Entry [EfiData,Unit,0x20202020544f4f42,0x202020]):
+        if[Boot == 0] (feed(0):) else()
+        if[Kernel.ram.read8(Boot + 11) != 16] (feed(0):) else()
+        usize BootN = Kernel.ram.read16(Boot + 26):
+        usize Entries = Function.call(DisplayImage:DisplayImage:Cluster [Data,Unit,Limit,BootN]):
+        if[Entries == 0 or EfiN == BootN] (feed(0):) else()
+        usize X64 = Function.call(DisplayImage:DisplayImage:Entry [Entries,Unit,0x20343658544f4f42,0x494645]):
+        usize Original = Function.call(DisplayImage:DisplayImage:Entry [Entries,Unit,0x2020454e494d494c,0x494645]):
+        if[X64 == 0] (feed(0):) else()
+        if[Kernel.ram.read8(X64 + 11) != 32] (feed(0):) else()
+        usize Old = 0:
+        usize NewSlot = 0:
+        if[Original == 0] (
+            NewSlot = Function.call(DisplayImage:DisplayImage:Entry [Entries,Unit,0,0]):
+            if[NewSlot == 0] (feed(0):) else()
+            if[Entries + Unit - NewSlot < 64] (feed(0):) else()
+            Original = X64:
+        ) else (
+            if[Kernel.ram.read8(Original + 11) != 32] (feed(0):) else()
+            Old = Kernel.ram.read16(X64 + 26):
+        )
+        if[Kernel.ram.read32(Original + 28) != LoaderBytes] (feed(0):) else()
+        usize N = Kernel.ram.read16(Original + 26):
+        usize Checked = 0:
+        usize Last = 0:
+        loop (
+            if[Checked >= LoaderBytes] (loop.end:) else()
+            usize At = Function.call(DisplayImage:DisplayImage:Cluster [Data,Unit,Limit,N]):
+            if[At == 0 or N == EfiN or N == BootN] (feed(0):) else()
+            usize Length = LoaderBytes - Checked:
+            if[Length > Unit] (Length = Unit:) else()
+            usize I = 0:
+            loop (
+                if[I >= Length] (loop.end:) else()
+                if[Kernel.ram.read8(At + I) != Kernel.ram.read8(Loader + Checked + I)] (feed(0):) else()
+                I = I + 1:
+            )
+            Checked = Checked + Length:
+            Last = N:
+            N = Function.call(DisplayImage:DisplayImage:Next [Fat,N]):
+        )
+        if[N < 0xff8] (feed(0):) else()
+
+        // Preflight the old chain and available capacity. If two ordinary
+        // FAT chains intersect they share their last cluster.
+        usize Available = 0:
+        N = Old:
+        loop (
+            if[N == 0 or N >= 0xff8] (loop.end:) else()
+            if[N == Last or N == EfiN or N == BootN or Available >= Clusters] (feed(0):) else()
+            if[Function.call(DisplayImage:DisplayImage:Cluster [Data,Unit,Limit,N]) == 0] (feed(0):) else()
+            N = Function.call(DisplayImage:DisplayImage:Next [Fat,N]):
+            if[N == 0] (feed(0):) else()
+            Available = Available + 1:
+        )
+        N = 2:
+        loop (
+            if[N >= Limit or N >= 0xff0] (loop.end:) else()
+            if[Function.call(DisplayImage:DisplayImage:Next [Fat,N]) == 0] (
+                if[N == EfiN or N == BootN] (feed(0):) else()
+                Available = Available + 1:
+            ) else()
+            N = N + 1:
+        )
+        if[ShimBytes > Available * Unit] (feed(0):) else()
+
+        if[NewSlot != 0] (
+            Function.call(DisplayImage:DisplayImage:CopyBytes [NewSlot,Original,32]):
+            Kernel.ram.write64(Original, 0x2020454e494d494c):
+            X64 = NewSlot:
+        ) else()
+        N = Old:
+        loop (
+            if[N == 0 or N >= 0xff8] (loop.end:) else()
+            usize Following = Function.call(DisplayImage:DisplayImage:Next [Fat,N]):
+            Function.call(DisplayImage:DisplayImage:Link [Fat,FatBytes,Tables,N,0]):
+            N = Following:
+        )
+        usize Used = 0:
+        usize Previous = 0:
+        N = 2:
+        loop (
+            if[Used >= ShimBytes] (loop.end:) else()
+            if[Function.call(DisplayImage:DisplayImage:Next [Fat,N]) == 0] (
+                usize At = Data + (N - 2) * Unit:
+                usize Length = ShimBytes - Used:
+                if[Length > Unit] (Length = Unit:) else()
+                Function.call(DisplayImage:DisplayImage:CopyBytes [At,Shim + Used,Length]):
+                if[Previous == 0] (Kernel.ram.write16(X64 + 26, u16(N)):) else (
+                    Function.call(DisplayImage:DisplayImage:Link [Fat,FatBytes,Tables,Previous,N]):
+                )
+                Function.call(DisplayImage:DisplayImage:Link [Fat,FatBytes,Tables,N,0xfff]):
+                Previous = N:
+                Used = Used + Length:
+            ) else()
+            N = N + 1:
+        )
+        Kernel.ram.write32(X64 + 28, u32(Used)):
+        feed(1):
+    )
+)

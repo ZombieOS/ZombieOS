@@ -1,0 +1,45 @@
+zsharp = type.script
+
+// Six BR/EDR bonds per guest, keyed by both controller and peer BD_ADDR.
+// The first 48 bytes match the public portion of an inquiry row (31 name
+// bytes). Bytes 48..63 contain the link key, 64..69 the controller address.
+noticed room Store[] (
+ noticed u64 Address[usize P] (feed(u64(Kernel.memory.read32(P)) + u64(Kernel.memory.read16(P+4))*0x100000000):)
+ noticed usize Entry[u32 I] (
+  usize Base = Function.call(Accounts:Store:BondEntries [dead]):
+  if[Base == 0 or I >= 6] (feed(0):) else()
+  usize R = Base+usize(I)*72: u8 Kind = Kernel.memory.read8(R+14):
+  if[Kind != 4 and Kind != 5 and Kind != 7 and Kind != 8] (feed(0):) else()
+  if[Function.call(Drivers.Bonds:Store:Address [R]) == 0 or Function.call(Drivers.Bonds:Store:Address [R+64]) == 0] (feed(0):) else()
+  feed(R):
+ )
+ noticed u32 Find[u64 Local,u64 Peer] (
+  u32 I = 0: loop (
+   if[I >= 6] (loop.end:) else()
+   usize R = Function.call(Drivers.Bonds:Store:Entry [I]):
+   if[R != 0] (
+    if[Function.call(Drivers.Bonds:Store:Address [R+64]) == Local and Function.call(Drivers.Bonds:Store:Address [R]) == Peer] (feed(I):) else()
+   ) else()
+   I = I+1:
+  )
+  feed(6):
+ )
+ noticed u32 Put[usize Record] (
+  usize Base = Function.call(Accounts:Store:BondEntries [alive]): if[Base == 0] (feed(6):) else()
+  u32 I = Function.call(Drivers.Bonds:Store:Find [Function.call(Drivers.Bonds:Store:Address [Record+64]),Function.call(Drivers.Bonds:Store:Address [Record])]):
+  if[I == 6] (
+   I = 0: loop (if[I >= 6] (feed(6):) else() if[Function.call(Drivers.Bonds:Store:Entry [I]) == 0] (loop.end:) else() I = I+1:)
+  ) else()
+  usize Dest = Base+usize(I)*72: usize J = 0:
+  Function.call(Accounts:Store:BondChanged [I]):
+  loop (if[J >= 72] (loop.end:) else() Kernel.memory.write64(Dest+J,Kernel.memory.read64(Record+J)): J = J+8:)
+  if[Function.call(Accounts:Store:SaveBonds [dead])] (Kernel.serial.write("ZOS_BT_BOND_REMEMBERED\n"):) else (Kernel.serial.write("ZOS_BT_BOND_SESSION_ONLY\n"):)
+  feed(I):
+ )
+ noticed status Forget[u32 I] (
+  usize R = Function.call(Drivers.Bonds:Store:Entry [I]): if[R == 0] (feed(dead):) else()
+  Function.call(Accounts:Store:BondChanged [I]):
+  usize J = 0: loop (if[J >= 72] (loop.end:) else() Kernel.memory.write64(R+J,0): J = J+8:)
+  feed(Function.call(Accounts:Store:SaveBonds [alive])):
+ )
+)

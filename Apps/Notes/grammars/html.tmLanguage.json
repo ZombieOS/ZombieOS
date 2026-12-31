@@ -1,0 +1,48 @@
+{
+  "name": "html",
+  "scopeName": "text.html",
+  "fileTypes": [
+    "html",
+    "htm",
+    "xhtml",
+    "xml",
+    "xsl",
+    "svg",
+    "plist",
+    "vue",
+    "svelte"
+  ],
+  "patterns": [
+    {
+      "name": "comment.block",
+      "begin": "<!--",
+      "end": "-->"
+    },
+    {
+      "name": "meta.tag",
+      "begin": "</?[\\w:-]+",
+      "beginCaptures": {
+        "0": {
+          "name": "entity.name.tag"
+        }
+      },
+      "end": "/?>",
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name",
+          "match": "[\\w:-]+(?=\\s*=)"
+        },
+        {
+          "name": "string.quoted",
+          "begin": "\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted",
+          "begin": "'",
+          "end": "'"
+        }
+      ]
+    }
+  ]
+}

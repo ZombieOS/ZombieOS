@@ -1,0 +1,48 @@
+{
+  "name": "batch",
+  "scopeName": "source.batch",
+  "fileTypes": [
+    "bat",
+    "cmd"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": "(?i)^\\s*(?:rem\\b|::).*$"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.batch",
+      "match": "(?i)\\b(?:call|cd|cls|echo|else|endlocal|exit|for|goto|if|pause|rem|set|setlocal|shift|start)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+zsharp = type.script
+
+// The boot identity/GPT matcher supplies the installed disk. The native FAT
+// helpers only see I/O through the regular Z# block drivers and this DMA arena.
+noticed room Disk[] (
+ status Mounted = dead:
+ usize Work = 0:
+ u32 Largest = 0:
+ usize Staging = 0:
+
+ silent usize Native[u32 Op, u32 Index, u32 First, u32 Size, usize Physical, usize Virtual] import[zos_appdisk]:
+
+ silent status Transfer[u32 Op, u32 Which, u32 Sector, usize Buffer, u32 Count] export[zos_appdisk_transfer] (
+  if[Op == 0] (feed(Function.call(Drivers.Internal:Disk:ReadMany [Which,u64(Sector),Buffer,Count])):) else()
+  if[Op == 1] (feed(Function.call(Drivers.Internal:Disk:WriteMany [Which,u64(Sector),Buffer,Count])):) else()
+  if[Op == 2] (feed(Function.call(Drivers.Internal:Disk:Flush [Which])):) else()
+  feed(dead):
+ )
+
+ noticed status Init[u32 Which] (
+  Mounted = dead:
+  Largest = u32(Function.call(InstalledApps:Disk:Native [3,0,0,0,0,0])):
+  if[Largest > 4194304] (feed(dead):) else()
+  u32 Count = Function.call(Apps.Catalog:Files:Count []):
+  if[Count > 127 or Which >= Function.call(Drivers.Internal:Disk:Count [])] (feed(dead):) else()
+  u32 I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   u32 Bytes = Function.call(Apps.Catalog:Files:Size [I]):
+   if[Bytes == 0 or Bytes > 4194304] (feed(dead):) else()
+   if[Bytes > Largest] (Largest = Bytes:) else()
+   I = I + 1:
+  )
+  if[Work == 0] (
+   // Only metadata and a bounded transfer window need permanent DMA addresses.
+   u32 Meta = u32(Function.call(InstalledApps:Disk:Native [14,0,0,0,0,0])):
+   Work = Function.call(Memory:Dma:Allocate [usize(Meta) * 512,4096]):
+  ) else()
+  if[Work == 0] (feed(dead):) else()
+  u64 Capacity = Function.call(Drivers.Internal:Disk:Capacity [Which]):
+  if[Capacity > 0xffffffff] (Capacity = 0xffffffff:) else()
+  Mounted = Function.call(InstalledApps:Disk:Native [0,Which,u32(Capacity),Largest,Work,Function.call(Memory:Dma:Virtual [Work])]) != 0:
+  feed(Mounted):
+ )
+
+ // Release descriptors are available before install. Only a completed,
+ // verified transaction becomes visible in the launcher's package catalog.
+ noticed status BundleInstalled[] (feed(Function.call(InstalledApps:Disk:Native [4,0,0,0,0,0]) != 0):)
+ noticed u32 BundleCount[] (feed(u32(Function.call(InstalledApps:Disk:Native [5,0,0,0,0,0]))):)
+ noticed u32 BundleSkipped[] (feed(u32(Function.call(InstalledApps:Disk:Native [6,0,0,0,0,0]))):)
+ noticed u32 BundleError[] (feed(u32(Function.call(InstalledApps:Disk:Native [7,0,0,0,0,0]))):)
+ // A package is copied into its window by Open. No controller ever owns these
+ // pages, so we can return them on close of the transfer, including failures.
+ silent status Reserve[u32 Bytes] (
+  if[Staging != 0 or Bytes == 0 or Bytes > 4194304] (feed(dead):) else()
+  Staging = Function.call(Memory:Ram:Allocate [usize((Bytes + 511) / 512) * 512]):
+  feed(Staging != 0):
+ )
+ noticed brain Release[] (
+  if[Staging != 0] (
+   Function.call(Memory:Ram:WipeAndRelease [Staging]):
+   Staging = 0:
+  ) else()
+ )
+ noticed status BundleStart[] (
+  if[not Function.call(InstalledApps:Disk:Reserve [Largest])] (feed(dead):) else()
+  if[Function.call(InstalledApps:Disk:Native [8,0,0,0,0,0]) != 0] (feed(alive):) else()
+  Function.call(InstalledApps:Disk:Release []):
+  feed(dead):
+ )
+ noticed u32 BundleStep[] (
+  u32 Result = u32(Function.call(InstalledApps:Disk:Native [9,0,0,0,0,Staging])):
+  if[Result != 1] (Function.call(InstalledApps:Disk:Release []):) else()
+  feed(Result):
+ )
+ noticed brain BundleCancel[] (
+  Function.call(InstalledApps:Disk:Native [10,0,0,0,0,0]):
+  Function.call(InstalledApps:Disk:Release []):
+ )
+ noticed u32 BundleProgress[] (feed(u32(Function.call(InstalledApps:Disk:Native [11,0,0,0,0,0]))):)
+ noticed u32 BundleDoneBytes[] (feed(u32(Function.call(InstalledApps:Disk:Native [12,0,0,0,0,0]))):)
+ noticed u32 BundleTotalBytes[] (feed(u32(Function.call(InstalledApps:Disk:Native [13,0,0,0,0,0]))):)
+
+ noticed status Ready[] (feed(Mounted):)
+
+ silent usize File[u32 Op, u32 Index, u32 Size] (
+  if[not Mounted or Index >= Function.call(Apps.Catalog:Files:Count []) or Size == 0 or Size > Largest] (feed(0):) else()
+  if[Size != Function.call(Apps.Catalog:Files:Size [Index])] (feed(0):) else()
+  u32 First = 12:
+  u32 I = 0:
+  loop (
+   if[I >= Index] (loop.end:) else()
+   First = First + (Function.call(Apps.Catalog:Files:Size [I]) + 511) / 512:
+   I = I + 1:
+  )
+  if[not Function.call(InstalledApps:Disk:Reserve [Size])] (feed(0):) else()
+  usize Result = Function.call(InstalledApps:Disk:Native [Op,Index,First,Size,0,Staging]):
+  if[Op == 2 or Result == 0] (Function.call(InstalledApps:Disk:Release []):) else()
+  feed(Result):
+ )
+
+ noticed usize Load[u32 Index, u32 Size] (feed(Function.call(InstalledApps:Disk:File [1,Index,Size])):)
+ noticed status Delete[u32 Index, u32 Size] (feed(Function.call(InstalledApps:Disk:File [2,Index,Size]) != 0):)
+)

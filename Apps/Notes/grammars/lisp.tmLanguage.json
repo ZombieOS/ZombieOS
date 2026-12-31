@@ -1,0 +1,54 @@
+{
+  "name": "lisp",
+  "scopeName": "source.lisp",
+  "fileTypes": [
+    "el",
+    "cl",
+    "lisp",
+    "scm",
+    "rkt",
+    "clj",
+    "cljs",
+    "edn"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": ";.*$"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.lisp",
+      "match": "\\b(?:and|begin|cond|define|defun|defmacro|defn|do|else|fn|if|lambda|let|list|loop|nil|not|or|quote|setq|true|false)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

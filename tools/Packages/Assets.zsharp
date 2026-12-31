@@ -1,0 +1,77 @@
+zsharp = type.script
+
+// Retained Limine kernel file, in the order expected by the display and radio
+// drivers. These bytes stay outside the loaded ELF segments.
+noticed room Assets[] (
+ import ZSharp.CLI():
+ import zos_tools.Wire():
+ silent text() Patches = ["rtl8821c_fw.bin", "rtl8821c_config.bin", "rtl8851bu_fw.bin",
+                          "rtl8851bu_config.bin", "rtl8761bu_fw.bin"]:
+
+ // A repeated staging run may already have appended these blocks.
+ silent number Strip[text File, number End, text Tag, number Footer, text Block, number Size] (
+  if[End >= Footer] (
+   if[FS.readHex(File, End - Footer, 8) == Tag] (
+    if[End < Size] (CLI.error("Truncated asset trailer"): CLI.exit(1):) else()
+    if[FS.readHex(File, End - Size, Size) != Block] (
+     CLI.error("Unrecognized kernel asset trailer " + Tag):
+     CLI.exit(1):
+    ) else()
+    feed(End - Size):
+   ) else()
+  ) else()
+  feed(End):
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 3] (CLI.error("Usage: Assets.zsharp -- STAGE NATIVE OUT"): CLI.exit(2):) else()
+  text Kernel = Path.join(Args[0], "boot/kernel.elf"):
+  text Radio = Path.join(Args[1], "firmware/realtek"):
+  text Packed = Path.join(Radio, "rtw8851b-ce-cut1.lz4"):
+  number Bytes = Function.call(Wire:Wire:Size [Packed]):
+  if[Bytes != 166130 or FS.sha256(Packed) != "65262b42c98481d3ae92ebe267afe324ed0c4d7c2eefe468723d399bdab9d4a2"] (
+   CLI.error("Incorrect RTL8851B firmware size or digest"):
+   CLI.exit(1):
+  ) else()
+  text WifiTag = "5a4f533531465731": // ZOS51FW1
+  text Wifi = FS.readHex(Packed, 0, Bytes) + WifiTag:
+  Wifi = Wifi + Function.call(Wire:Wire:Little32 [Bytes]) + Function.call(Wire:Wire:Little32 [286000]):
+
+  // Six offsets mark the starts of the five patches and the end of the last.
+  number Offset = 24:
+  text Index = "":
+  text Payload = "":
+  number I = 0:
+  loop (
+   if[I == Patches.Length] (loop.end:) else()
+   text File = Path.join(Radio, Patches[I]):
+   number Length = Function.call(Wire:Wire:Size [File]):
+   Index = Index + Function.call(Wire:Wire:Little32 [Offset]):
+   Payload = Payload + FS.readHex(File, 0, Length):
+   Offset = Offset + Length:
+   I = I + 1:
+  )
+  text BtTag = "5a4f534254465731": // ZOSBTFW1
+  text Total = Function.call(Wire:Wire:Little32 [Offset]):
+  text Bt = Index + Total + Payload + BtTag + Total:
+
+  text Bitmap = Path.join(Path.parent(Args[1]), "Artwork/evergreen.bmp"):
+  text Font = Path.join(Args[1], "font/ascii.a4"):
+  number PictureSize = Function.call(Wire:Wire:Size [Bitmap]):
+  number FontSize = Function.call(Wire:Wire:Size [Font]):
+  text ArtTag = "5a4f534152543031": // ZOSART01
+  text Art = FS.readHex(Bitmap, 0, PictureSize) + FS.readHex(Font, 0, FontSize) + ArtTag:
+  Art = Art + Function.call(Wire:Wire:Little32 [PictureSize]) + Function.call(Wire:Wire:Little32 [FontSize]):
+
+  number End = Function.call(Wire:Wire:Size [Kernel]):
+  End = Function.call(Assets:Assets:Strip [Kernel, End, WifiTag, 16, Wifi, Bytes + 16]):
+  End = Function.call(Assets:Assets:Strip [Kernel, End, BtTag, 12, Bt, Offset + 12]):
+  End = Function.call(Assets:Assets:Strip [Kernel, End, ArtTag, 16, Art, PictureSize + FontSize + 16]):
+  if[End < 512 or FS.readHex(Kernel, 0, 4) != "7f454c46"] (CLI.error("Invalid boot kernel"): CLI.exit(1):) else()
+  FS.writeNewHex(Args[2], FS.readHex(Kernel, 0, End)):
+  FS.appendHex(Args[2], Art):
+  FS.appendHex(Args[2], Bt):
+  FS.appendHex(Args[2], Wifi):
+ )
+)

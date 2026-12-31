@@ -1,0 +1,171 @@
+zsharp = type.script
+
+// Host-side image routines. Only the build process links these exports.
+// Pointers refer to the host's buffers, never to a physical drive.
+noticed room Image[] (
+ silent brain Copy[usize To, usize From, usize Length] (
+  usize I = 0:
+  loop (
+   if[I + 8 > Length] (loop.end:) else()
+   Kernel.ram.write64(To + I, Kernel.ram.read64(From + I)):
+   I = I + 8:
+  )
+  loop (
+   if[I == Length] (loop.end:) else()
+   Kernel.ram.write8(To + I, Kernel.ram.read8(From + I)):
+   I = I + 1:
+  )
+ )
+
+ // All names in the boot manifest are ASCII. Compare with the canonical
+ // 8.3 spelling before deciding whether to emit VFAT long records.
+ silent status ShortName[usize Name, usize Length, usize Alias] (
+  usize Pos = 0: usize I = 0:
+  loop (
+   if[I == 11] (loop.end:) else()
+   u8 C = Kernel.ram.read8(Alias + I):
+   if[C != 32] (
+    if[I == 8] (
+     if[Pos >= Length] (feed(dead):) else()
+     if[Kernel.ram.read8(Name + Pos) != 46] (feed(dead):) else()
+     Pos = Pos + 1:
+    ) else()
+    if[Pos >= Length] (feed(dead):) else()
+    u8 Actual = Kernel.ram.read8(Name + Pos):
+    if[Actual >= 97 and Actual <= 122] (Actual = Actual - 32:) else()
+    if[Actual != C] (feed(dead):) else()
+    Pos = Pos + 1:
+   ) else()
+   I = I + 1:
+  )
+  feed(Pos == Length):
+ )
+
+ // Destination is one zeroed directory sector. The alias is exactly 11 bytes.
+ noticed u32 Entry[usize Dest, usize Name, usize Length, usize Alias, u8 Flags, u32 First, u32 Bytes] export[zos_fat_entry] (
+  if[Dest == 0 or Alias == 0 or Length > 194 or (Length != 0 and Name == 0)] (feed(0):) else()
+  usize Count = 0:
+  if[Length != 0 and not Function.call(Image:Image:ShortName [Name, Length, Alias])] (
+   Count = (Length + 13) / 13:
+  ) else()
+  usize Index = 0: u32 Check = 0:
+  loop (
+   if[Index == 11] (loop.end:) else()
+   u8 C = Kernel.ram.read8(Alias + Index):
+   Check = (Check / 2 + (Check % 2) * 128 + u32(C)) % 256:
+   Kernel.ram.write8(Dest + Count * 32 + Index, C):
+   Index = Index + 1:
+  )
+  usize Record = Dest: usize Order = Count:
+  loop (
+   if[Order == 0] (loop.end:) else()
+   u8 Seq = u8(Order):
+   if[Order == Count] (Seq = Seq + 64:) else()
+   Kernel.ram.write8(Record, Seq):
+   Kernel.ram.write8(Record + 11, 15):
+   Kernel.ram.write8(Record + 13, u8(Check)):
+   usize K = 0:
+   loop (
+    if[K == 13] (loop.end:) else()
+    usize At = K * 2 + 1:
+    if[K >= 5] (At = K * 2 + 4:) else()
+    if[K >= 11] (At = K * 2 + 6:) else()
+    usize Pos = (Order - 1) * 13 + K:
+    u16 Value = 65535:
+    if[Pos < Length] (Value = u16(Kernel.ram.read8(Name + Pos)):) else()
+    if[Pos == Length] (Value = 0:) else()
+    Kernel.ram.write16(Record + At, Value):
+    K = K + 1:
+   )
+   Record = Record + 32:
+   Order = Order - 1:
+  )
+  Kernel.ram.write8(Record + 11, Flags):
+  Kernel.ram.write16(Record + 20, u16(First / 65536)):
+  Kernel.ram.write16(Record + 24, 0x5821):
+  Kernel.ram.write16(Record + 26, u16(First)):
+  Kernel.ram.write32(Record + 28, Bytes):
+  feed(u32((Count + 1) * 32)):
+ )
+
+ silent status Empty[usize Base] (
+  usize I = 0:
+  loop (
+   if[I == 512] (loop.end:) else()
+   if[Kernel.ram.read64(Base + I) != 0] (feed(dead):) else()
+   I = I + 8:
+  )
+  feed(alive):
+ )
+
+ // Compact the 40 MiB template in place. The BIOS partition begins at
+ // sector 2048, leaving ample space for the 28-byte header and run records.
+ // Whole kernel sectors are references into Limine's retained ELF.
+ noticed usize Pack[usize Disk, usize Capacity, u32 Start, u32 Size, usize Digest, u32 Identity] export[zos_pack_install] (
+  usize Limit = 75776:
+  usize Kernel = usize(Start):
+  usize KernelEnd = Kernel + usize(Size) / 512:
+  if[Disk == 0 or Capacity != 81920 * 512 or Digest == 0 or Identity > 71680 * 512 - 32] (feed(0):) else()
+  if[Kernel < 4096 or KernelEnd <= Kernel or Kernel * 512 + usize(Size) > Limit * 512] (feed(0):) else()
+
+  // Move the protective MBR, primary GPT and partition array backwards
+  // because the destination starts inside the original range.
+  usize Metadata = 34 * 512:
+  usize I = Metadata:
+  loop (
+   if[I == 0] (loop.end:) else()
+   I = I - 4:
+   Kernel.ram.write32(Disk + 28 + I, Kernel.ram.read32(Disk + I)):
+  )
+  usize Pos = 28 + Metadata:
+  Kernel.ram.write32(Disk + Pos, Start):
+  Kernel.ram.write32(Disk + Pos + 4, Size):
+  Function.call(Image:Image:Copy [Disk + Pos + 8, Digest, 32]):
+  Pos = Pos + 40:
+
+  u32 Runs = 0:
+  usize Chunk = 2048:
+  loop (
+   if[Chunk >= Limit] (loop.end:) else()
+   status InKernel = Chunk >= Kernel and Chunk < KernelEnd:
+   usize Edge = Limit:
+   if[Chunk < Kernel] (Edge = Kernel:) else()
+   if[InKernel] (Edge = KernelEnd:) else()
+   usize First = Chunk:
+   usize End = Chunk + 128:
+   if[End > Edge] (End = Edge:) else()
+   Chunk = End:
+   if[not InKernel] (
+    loop (
+     if[First == End] (loop.end:) else()
+     if[not Function.call(Image:Image:Empty [Disk + First * 512])] (loop.end:) else()
+     First = First + 1:
+    )
+    loop (
+     if[First == End] (loop.end:) else()
+     if[not Function.call(Image:Image:Empty [Disk + (End - 1) * 512])] (loop.end:) else()
+     End = End - 1:
+    )
+   ) else()
+   if[First != End] (
+    u32 Count = u32(End - First):
+    usize Bytes = (End - First) * 512:
+    if[InKernel] (Count = Count + 0x80000000: Bytes = 0:) else()
+    if[Pos + 8 + Bytes > First * 512] (feed(0):) else()
+    Kernel.ram.write32(Disk + Pos, u32(First)):
+    Kernel.ram.write32(Disk + Pos + 4, Count):
+    Pos = Pos + 8:
+    Function.call(Image:Image:Copy [Disk + Pos, Disk + First * 512, Bytes]):
+    Pos = Pos + Bytes:
+    Runs = Runs + 1:
+   ) else()
+  )
+  Kernel.ram.write64(Disk, 0x3254534e49534f5a): // ZOSINST2
+  Kernel.ram.write32(Disk + 8, 2):
+  Kernel.ram.write32(Disk + 12, Runs):
+  Kernel.ram.write32(Disk + 16, u32(Pos - 28)):
+  Kernel.ram.write32(Disk + 20, Function.call(Partitions:Table:Crc32 [Disk + 28, Pos - 28])):
+  Kernel.ram.write32(Disk + 24, 4096 * 512 + Identity):
+  feed(Pos):
+ )
+)

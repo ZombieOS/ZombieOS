@@ -1,0 +1,153 @@
+zsharp = type.script
+
+// US set-1 layout shared by PS/2 and the boot-protocol USB keyboard.
+// Update once per text-input frame after polling HID, then drain Next().
+noticed room Keys[] (
+ usize Base = 0:
+ u32 Head = 0:
+ u32 Tail = 0:
+ u32 Pending = 0:
+ status Caps = dead:
+ u16 RepeatCode = 0:
+ u32 RepeatFrames = 0:
+
+ noticed status Down[u16 Scan] (
+  feed(Function.call(Drivers.Hid:Keyboard:KeyDown [Scan])):
+ )
+ noticed status SuperDown[] (
+  feed(Function.call(Input:Keys:Down [0x5b]) or Function.call(Input:Keys:Down [0x5c])):
+ )
+ silent status Initialize[] (
+  if[Base != 0] (feed(alive):) else()
+  // 96 normal and 96 shifted characters, 96 held-key flags, 128 u32 events.
+  usize Physical = Function.call(Memory:Dma:Allocate [800, 8]):
+  if[Physical == 0] (feed(dead):) else()
+  Base = Function.call(Memory:Dma:Virtual [Physical]):
+  // Each group stores eight characters, lowest scan code in the low byte.
+  Kernel.memory.write64(Base + 0, 0x3635343332310000): // 00..07  - - 1 2 3 4 5 6
+  Kernel.memory.write64(Base + 8, 0x00003d2d30393837): // 08..0f  7 8 9 0 - = - -
+  Kernel.memory.write64(Base + 16, 0x6975797472657771): // 10..17  q w e r t y u i
+  Kernel.memory.write64(Base + 24, 0x736100005d5b706f): // 18..1f  o p [ ] - - a s
+  Kernel.memory.write64(Base + 32, 0x3b6c6b6a68676664): // 20..27  d f g h j k l ;
+  Kernel.memory.write64(Base + 40, 0x7663787a5c006027): // 28..2f  ' ` - \ z x c v
+  Kernel.memory.write64(Base + 48, 0x00002f2e2c6d6e62): // 30..37  b n m , . / - -
+  Kernel.memory.write64(Base + 56, 0x0000000000002000): // 38..3f  - space - - - - - -
+  Kernel.memory.write64(Base + 96, 0x5e25242340210000): // 00..07  - - ! @ # $ % ^
+  Kernel.memory.write64(Base + 104, 0x00002b5f29282a26): // 08..0f  & * ( ) _ + - -
+  Kernel.memory.write64(Base + 112, 0x4955595452455751): // 10..17  Q W E R T Y U I
+  Kernel.memory.write64(Base + 120, 0x534100007d7b504f): // 18..1f  O P { } - - A S
+  Kernel.memory.write64(Base + 128, 0x3a4c4b4a48474644): // 20..27  D F G H J K L :
+  Kernel.memory.write64(Base + 136, 0x5643585a7c007e22): // 28..2f  " ~ - | Z X C V
+  Kernel.memory.write64(Base + 144, 0x00003f3e3c4d4e42): // 30..37  B N M < > ? - -
+  Kernel.memory.write64(Base + 152, 0x0000000000002000): // 38..3f  - space - - - - - -
+  feed(alive):
+ )
+
+ noticed brain Reset[] (
+  if[not Function.call(Input:Keys:Initialize [])] (feed:) else()
+  // A held key or a typed credential must never carry across a login boundary.
+  Function.call(Drivers.Hid:Keyboard:Poll []):
+  Head = 0: Tail = 0: Pending = 0: RepeatCode = 0: RepeatFrames = 0:
+  usize I = 0:
+  loop (
+   if[I >= 128] (loop.end:) else()
+   Kernel.memory.write32(Base + 288 + I * 4, 0):
+   I = I + 1:
+  )
+  u16 Code = 1:
+  loop (
+   if[Code > 0x53] (loop.end:) else()
+   Kernel.memory.write8(Base + 192 + usize(Code), u8(Function.call(Input:Keys:Down [Code]))):
+   Code = Code + 1:
+  )
+ )
+
+ silent u32 Translate[u16 Code, status Shift, status Shortcut, status AppControl, status ForApp] (
+  if[Shortcut] (
+   if[AppControl] (
+    u32 Letter = u32(Kernel.memory.read8(Base + usize(Code))):
+    if[Letter >= 97 and Letter <= 122] (
+     if[Shift] (feed(0x2000 + Letter):) else()
+     feed(0x1000 + Letter):
+    ) else()
+   ) else()
+   feed(0):
+  ) else()
+  if[Code == 1] (feed(27):) else()
+  if[Code == 0x0e] (feed(8):) else()
+  if[Code == 0x0f] (
+   if[Shift] (feed(263):) else()
+   feed(9):
+  ) else()
+  if[Code == 0x3b] (feed(265):) else()
+  if[Code == 0x3c] (feed(264):) else()
+  if[Code == 0x1c] (feed(13):) else()
+  u32 Extend = 0:
+  if[ForApp and Shift] (Extend = 0x4000:) else()
+  if[Code == 0x48] (feed(256 + Extend):) else()
+  if[Code == 0x50] (feed(257 + Extend):) else()
+  if[Code == 0x4b] (feed(258 + Extend):) else()
+  if[Code == 0x4d] (feed(259 + Extend):) else()
+  if[Code == 0x53] (feed(260):) else()
+  if[Code == 0x47] (feed(261 + Extend):) else()
+  if[Code == 0x4f] (feed(262 + Extend):) else()
+  u8 Ch = Kernel.memory.read8(Base + usize(Code)):
+  if[Caps and Ch >= 97 and Ch <= 122] (Shift = not Shift:) else()
+  if[Shift] (Ch = Kernel.memory.read8(Base + 96 + usize(Code)):) else()
+  feed(u32(Ch)):
+ )
+ silent brain Queue[u32 Value] (
+  if[Value == 0 or Pending >= 128] (feed:) else()
+  Kernel.memory.write32(Base + 288 + usize(Tail) * 4, Value):
+  Tail = (Tail + 1) % 128:
+  Pending = Pending + 1:
+ )
+
+ silent brain UpdateEvents[status ForApp] (
+  if[not Function.call(Input:Keys:Initialize [])] (feed:) else()
+  status Shift = Function.call(Input:Keys:Down [0x2a]) or Function.call(Input:Keys:Down [0x36]):
+  status Control = Function.call(Input:Keys:Down [0x1d]):
+  status OtherModifier = Function.call(Input:Keys:Down [0x38]) or Function.call(Input:Keys:SuperDown []):
+  status Shortcut = Control or OtherModifier:
+  status AppControl = ForApp and Control and not OtherModifier:
+  status CapsPressed = Function.call(Input:Keys:Down [0x3a]):
+  if[CapsPressed and Kernel.memory.read8(Base + 192 + 0x3a) == 0] (Caps = not Caps:) else()
+  u16 Code = 1:
+  loop (
+   if[Code > 0x53] (loop.end:) else()
+   status Pressed = Function.call(Input:Keys:Down [Code]):
+   usize Last = Base + 192 + usize(Code):
+   if[Pressed and Kernel.memory.read8(Last) == 0] (
+    u32 Value = Function.call(Input:Keys:Translate [Code, Shift, Shortcut, AppControl, ForApp]):
+    Function.call(Input:Keys:Queue [Value]):
+    if[Value == 8 or Value >= 32 and Value <= 260 or Value >= 0x4100 and Value <= 0x4106] (
+     RepeatCode = Code:
+     RepeatFrames = 0:
+    ) else()
+   ) else if[Code == RepeatCode] (
+    if[not Pressed] (RepeatCode = 0:) else (
+     // Delay about half a second, then repeat every four 16 ms UI frames.
+     if[RepeatFrames < 30] (RepeatFrames = RepeatFrames + 1:) else (
+      Function.call(Input:Keys:Queue [Function.call(Input:Keys:Translate [Code, Shift, Shortcut, AppControl, ForApp])]):
+      RepeatFrames = 27:
+     )
+    )
+   ) else()
+   Kernel.memory.write8(Last, u8(Pressed)):
+   Code = Code + 1:
+  )
+ )
+
+ noticed brain Update[] (Function.call(Input:Keys:UpdateEvents [dead]):)
+ noticed brain UpdateApp[] (Function.call(Input:Keys:UpdateEvents [alive]):)
+
+ noticed u32 Next[] (
+  if[Pending == 0] (feed(0):) else()
+  usize At = Base + 288 + usize(Head) * 4:
+  u32 Value = Kernel.memory.read32(At):
+  Kernel.memory.write32(At, 0):
+  Head = (Head + 1) % 128:
+  Pending = Pending - 1:
+  feed(Value):
+ )
+)

@@ -1,0 +1,163 @@
+zsharp = type.script
+
+// RTL8821CU USB transport. Slot ownership, rings and DMA buffers stay in Z#.
+// The native chipset code receives copies of register values and MPDUs.
+noticed room Adapter[] (
+ u32 Owner = 0: u32 Root = 0: u32 Speed = 0: u32 Outputs = 0: u32 Step = 0:
+ usize Ep0 = 0: usize Pool = 0: usize Cpu = 0: usize Table = 0: usize Workspace = 0:
+ usize Pending = 0: u32 Received = 0: status Fault = dead:
+
+ silent u32 Driver[u32 Op,usize Work,u32 Bytes,u32 Topology] import[zos_rtl8821cu]:
+ silent status Matches[u32 Id] (
+  feed(Id == 0x0bda2006 or Id == 0x0bda8731 or Id == 0x0bda8811 or Id == 0x0bdab820 or Id == 0x0bdab82b or
+       Id == 0x0bdac80c or Id == 0x0bdac811 or Id == 0x0bdac820 or Id == 0x0bdac821 or Id == 0x0bdac82a or
+       Id == 0x0bdac82b or Id == 0x2001331d or Id == 0x7392c811 or Id == 0x7392d811):
+ )
+ silent u32 Le16[usize P] (feed(u32(Kernel.memory.read8(P)) + u32(Kernel.memory.read8(P+1))*256):)
+ silent brain Copy[usize Dest,usize Source,u32 Bytes] (
+  u32 I = 0:
+  loop (
+   if[I == Bytes] (feed:) else()
+   Kernel.memory.write8(Dest + usize(I),Kernel.memory.read8(Source + usize(I))): I = I + 1:
+  )
+ )
+ // Store IN at index zero; preserve descriptor order for OUT queue routing.
+ silent status Parse[usize Buf,u32 Size,u32 BusSpeed,usize Layout] (
+  u32 Pos = 9: u32 Inputs = 0: u32 Irqs = 0: u32 Endpoints = 0: u32 Expected = 0:
+  u32 Used = 0: Outputs = 0: status Active = dead: status Found = dead:
+  loop (
+   if[Pos == Size] (loop.end:) else()
+   if[Size - Pos < 2] (feed(dead):) else()
+   usize P = Buf + usize(Pos): u32 Len = u32(Kernel.memory.read8(P)): u8 Type = Kernel.memory.read8(P+1):
+   if[Len < 2 or Len > Size - Pos] (feed(dead):) else()
+   if[Type == 4] (
+    if[Len < 9] (feed(dead):) else()
+    Active = Kernel.memory.read8(P+3) == 0 and Kernel.memory.read8(P+5) == 255 and Kernel.memory.read8(P+6) == 255 and Kernel.memory.read8(P+7) == 255:
+    if[Active] (if[Found] (feed(dead):) else() Found = alive: Expected = u32(Kernel.memory.read8(P+4)):) else()
+   ) else if[Active and Type == 5] (
+    if[Len < 7] (feed(dead):) else()
+    u32 A = u32(Kernel.memory.read8(P+2)): u32 Kind = u32(Kernel.memory.read8(P+3)):
+    if[A % 16 == 0 or Kernel.bits.and(A,0x70) != 0] (feed(dead):) else()
+    u32 Dci = (A % 16)*2 + A/128: u32 Flag = Kernel.bits.shiftLeft(u32(1),usize(Dci)):
+    if[Kernel.bits.and(Used,Flag) != 0] (feed(dead):) else()
+    Used = Kernel.bits.or(Used,Flag): Endpoints = Endpoints + 1:
+    if[Kind == 2] (
+     u32 Packet = Function.call(Drivers.UsbWifi:Adapter:Le16 [P+4]): u32 Burst = 0:
+     if[(BusSpeed == 3 and Packet != 512) or (BusSpeed >= 4 and Packet != 1024)] (feed(dead):) else()
+     if[BusSpeed >= 4] (
+      if[Size - Pos - Len < 6] (feed(dead):) else()
+      usize C = P + usize(Len):
+      if[Kernel.memory.read8(C) != 6 or Kernel.memory.read8(C+1) != 0x30 or Kernel.memory.read8(C+2) > 15] (feed(dead):) else()
+      Burst = u32(Kernel.memory.read8(C+2)):
+     ) else()
+     u32 Index = 0:
+     if[A >= 128] (Inputs = Inputs + 1: if[Inputs != 1] (feed(dead):) else()) else (
+      Outputs = Outputs + 1: if[Outputs > 4] (feed(dead):) else() Index = Outputs:
+     )
+     usize Entry = Layout + usize(Index)*12:
+     Kernel.memory.write32(Entry,Dci): Kernel.memory.write32(Entry+4,Packet): Kernel.memory.write32(Entry+8,Burst):
+    ) else if[Kernel.bits.and(Kind,3) == 3 and A >= 128 and Irqs == 0] (Irqs = 1:) else (feed(dead):)
+   ) else()
+   Pos = Pos + Len:
+  )
+  feed(Found and Endpoints == Expected and Inputs == 1 and Outputs >= 2):
+ )
+ noticed status Attach[u32 Id,u32 BusSpeed,u32 Product] (
+  if[Owner != 0 or BusSpeed < 3 or BusSpeed > 5 or not Function.call(Drivers.UsbWifi:Adapter:Matches [Product])] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:Descriptor [2,9])] (feed(dead):) else()
+  usize Buf = Function.call(Drivers.Usb:Devices:DescriptorBuffer []):
+  if[Kernel.memory.read8(Buf) != 9 or Kernel.memory.read8(Buf+1) != 2] (feed(dead):) else()
+  u32 Size = Function.call(Drivers.UsbWifi:Adapter:Le16 [Buf+2]): u32 Config = u32(Kernel.memory.read8(Buf+5)):
+  if[Config == 0 or Size < 9 or Size > 4096 or not Function.call(Drivers.Usb:Devices:Descriptor [2,Size])] (feed(dead):) else()
+  if[Function.call(Drivers.UsbWifi:Adapter:Le16 [Buf+2]) != Size] (feed(dead):) else()
+  usize Layout = Function.call(Drivers.Usb:Devices:WlanLayoutScratch []):
+  if[Layout == 0] (feed(dead):) else()
+  if[not Function.call(Drivers.UsbWifi:Adapter:Parse [Buf,Size,BusSpeed,Layout])] (feed(dead):) else()
+  Pool = Function.call(Drivers.Usb:Devices:WlanBuffer []):
+  if[Pool == 0] (feed(dead):) else()
+  Cpu = Function.call(Memory:Dma:Virtual [Pool]): Table = Cpu + 24640:
+  Function.call(Drivers.UsbWifi:Adapter:Copy [Table,Layout,(Outputs+1)*12]):
+  if[not Function.call(Drivers.Usb:Devices:Control [0,9,Config,0,0])] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:ConfigureWlan [Table,Pool+28672,Outputs+1])] (feed(dead):) else()
+  Owner = Id: Speed = BusSpeed: Root = Function.call(Drivers.Usb:Devices:NetworkRoot []):
+  Ep0 = Function.call(Drivers.Usb:Devices:ActiveControlRing []): Pending = 0: Received = 0: Fault = dead: Step = 0:
+  Kernel.serial.write("ZOS_RTL8821CU_USB outputs="): Kernel.serial.number(Outputs): Kernel.serial.write("\n"):
+  feed(alive):
+ )
+ noticed status Present[] (feed(Owner != 0):)
+ noticed u32 Stage[] (feed(Step):)
+ noticed status Start[] (
+  if[Owner == 0 or Fault] (feed(dead):) else()
+  if[Step == 1] (feed(alive):) else()
+  u32 Bytes = Function.call(Drivers.UsbWifi:Adapter:Driver [0,0,0,0]):
+  if[Bytes == 0 or Bytes > 32768] (feed(dead):) else()
+  Workspace = Function.call(Memory:Ram:Allocate [usize(Bytes)]):
+  if[Workspace == 0] (feed(dead):) else()
+  Step = Function.call(Drivers.UsbWifi:Adapter:Driver [1,Workspace,Bytes,Outputs + Speed*256]):
+  Kernel.serial.write("ZOS_RTL8821CU_STAGE "): Kernel.serial.number(Step): Kernel.serial.write("\n"):
+  if[Step != 1] (
+   Function.call(Drivers.UsbWifi:Adapter:Driver [2,0,0,0]):
+   Function.call(Memory:Ram:WipeAndRelease [Workspace]): Workspace = 0:
+  ) else()
+  feed(Step == 1):
+ )
+ noticed brain Detach[u32 Id] (
+  if[Id != Owner or Id == 0] (feed:) else()
+  Owner = 0: Fault = alive:
+  Function.call(Drivers.UsbWifi:Adapter:Driver [2,0,0,0]):
+  if[Workspace != 0] (Function.call(Memory:Ram:WipeAndRelease [Workspace]): Workspace = 0:) else()
+  Pending = 0: Received = 0: Step = 0:
+  Kernel.serial.write("ZOS_RTL8821CU_REMOVED\n"):
+ )
+ silent brain Arm[] (
+  usize Ring = Pool + 28672:
+  Pending = Function.call(Drivers.Usb:Queue:Push [Ring,u64(Pool),16384,0x424]):
+  Function.call(Drivers.Xhci:Host:Doorbell [Owner,Kernel.memory.read32(Table)]):
+ )
+ noticed status Completion[u32 Id,u32 Dci,usize Trb,u32 Code,u32 Residual] (
+  if[Owner == 0 or Id != Owner or Pending == 0 or Trb != Pending or Table == 0] (feed(dead):) else()
+  if[Dci != Kernel.memory.read32(Table)] (feed(dead):) else()
+  Pending = 0:
+  if[(Code == 1 or Code == 13) and Residual <= 16384] (Received = 16384 - Residual:) else (Fault = alive:)
+  feed(alive):
+ )
+ noticed u32 Io[u32 Op,u32 Arg,usize Data,u32 Bytes] export[zos_usb_rtl_io] (
+  if[Op == 255] (feed(0):) else()
+  if[Owner == 0 or Fault or Data == 0 or not Function.call(Drivers.Xhci:Host:SlotReady [Owner]) or
+     Function.call(Drivers.Xhci:Host:PortChanged [Root]) or Function.call(Drivers.Xhci:Host:PortSpeed [Root]) == 0] (feed(0xffffffff):) else()
+  if[Op == 1 or Op == 2] (
+   if[Arg > 65535 or (Bytes != 1 and Bytes != 2 and Bytes != 4)] (feed(0xffffffff):) else()
+   u32 Kind = 0xc0:
+   if[Op == 2] (Kind = 0x40: Function.call(Drivers.UsbWifi:Adapter:Copy [Cpu+24576,Data,Bytes]):) else()
+   u32 Got = Function.call(Drivers.Usb:Devices:WlanRegister [Owner,Ep0,Kind,Arg,Pool+24576,Bytes]):
+   if[Got != Bytes] (feed(0xffffffff):) else()
+   if[Op == 1] (Function.call(Drivers.UsbWifi:Adapter:Copy [Data,Cpu+24576,Bytes]):) else()
+   feed(Bytes):
+  ) else if[Op == 3] (
+   if[Arg >= Outputs or Bytes == 0 or Bytes > 4145] (feed(0xffffffff):) else()
+   usize Ring = Pool + 28672 + usize(Arg+1)*4096: usize Entry = Table + usize(Arg+1)*12:
+   u32 Dci = Kernel.memory.read32(Entry):
+   Function.call(Drivers.UsbWifi:Adapter:Copy [Cpu+16384,Data,Bytes]):
+   usize End = Function.call(Drivers.Usb:Queue:Push [Ring,u64(Pool+16384),Bytes,0x420]):
+   Function.call(Drivers.Xhci:Host:Doorbell [Owner,Dci]):
+   if[Function.call(Drivers.Xhci:Host:WaitTransfer [Owner,Dci,Ring,End,0]) != 1 or Function.call(Drivers.Xhci:Host:Residual []) != 0] (
+    Fault = alive: feed(0xffffffff):
+   ) else()
+   if[Bytes % Kernel.memory.read32(Entry+4) == 0] (
+    End = Function.call(Drivers.Usb:Queue:Push [Ring,0,0,0x420]):
+    Function.call(Drivers.Xhci:Host:Doorbell [Owner,Dci]):
+    if[Function.call(Drivers.Xhci:Host:WaitTransfer [Owner,Dci,Ring,End,0]) != 1] (Fault = alive: feed(0xffffffff):) else()
+   ) else()
+   feed(Bytes):
+  ) else if[Op == 4] (
+   Function.call(Drivers.Xhci:Host:Poll []):
+   if[Fault] (feed(0xffffffff):) else()
+   if[Pending != 0] (feed(0):) else()
+   u32 Got = Received: Received = 0:
+   if[Got > Bytes] (Function.call(Drivers.UsbWifi:Adapter:Arm []): feed(0xffffffff):) else()
+   Function.call(Drivers.UsbWifi:Adapter:Copy [Data,Cpu,Got]):
+   Function.call(Drivers.UsbWifi:Adapter:Arm []): feed(Got):
+  ) else()
+  feed(0xffffffff):
+ )
+)

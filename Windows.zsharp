@@ -1,0 +1,241 @@
+zsharp = type.script
+
+// The 14 window slots keep their identity while focus moves around the stack.
+// Order contains live IDs from back to front, including minimized windows.
+noticed room Stack[] (
+ usize Records:
+ usize Order:
+ u8 Count:
+ u8 DragId:
+ usize GrabX:
+ usize GrabY:
+
+ noticed brain Init[] (
+  if[Records != 0] (feed:) else()
+  usize P = Function.call(Memory:Dma:Allocate [496, 8]):
+  if[P == 0] (feed:) else()
+  Records = Function.call(Memory:Dma:Virtual [P]):
+  Order = Records + 480:
+ )
+ // Each 32-byte record stores live/min/max/icon at +0..3, catalog ID at +4,
+ // and the normal (restore) rectangle as four 32-bit values starting at +8.
+ silent usize Record[u8 Id] (feed(Records + usize(Id) * 32):)
+ noticed status Alive[u8 Id] (
+  if[Records == 0 or Id == 0 or Id > 14] (feed(dead):) else()
+  feed(Kernel.memory.read8(Function.call(Windows:Stack:Record [Id])) != 0):
+ )
+ noticed u8 Icon[u8 Id] (feed(Kernel.memory.read8(Function.call(Windows:Stack:Record [Id]) + 3)):)
+ noticed u32 Catalog[u8 Id] (feed(Kernel.memory.read32(Function.call(Windows:Stack:Record [Id]) + 4)):)
+ noticed status Shown[u8 Id] (feed(Function.call(Windows:Stack:Alive [Id]) and Kernel.memory.read8(Function.call(Windows:Stack:Record [Id]) + 1) == 0):)
+ noticed status Maxed[u8 Id] (feed(Kernel.memory.read8(Function.call(Windows:Stack:Record [Id]) + 2) != 0):)
+ noticed u8 At[u8 Rank] (
+  if[Rank >= Count] (feed(0):) else()
+  feed(Kernel.memory.read8(Order + usize(Rank))):
+ )
+ noticed u8 Total[] (feed(Count):)
+ noticed u8 Focused[] (
+  u8 N = Count:
+  loop (
+   if[N == 0] (loop.end:) else()
+   N = N - 1:
+   u8 Id = Function.call(Windows:Stack:At [N]):
+   if[Function.call(Windows:Stack:Shown [Id])] (feed(Id):) else()
+  )
+  feed(0):
+ )
+ silent u32 WindowHead[u8 Id] (
+  usize R = Function.call(Windows:Stack:Record [Id]):
+  usize Center = usize(Kernel.memory.read32(R + 8)) + usize(Kernel.memory.read32(R + 16)) / 2:
+  feed(Function.call(Compositor:Canvas:HeadAt [Center])):
+ )
+ silent usize WorkHeight[u32 Head] (
+  usize H = Function.call(Compositor:Canvas:Output [Head,2]):
+  feed(H - 48):
+ )
+ noticed usize X[u8 Id] (
+  if[Function.call(Windows:Stack:Maxed [Id])] (feed(Function.call(Compositor:Canvas:Output [Function.call(Windows:Stack:WindowHead [Id]),3])):) else()
+  feed(usize(Kernel.memory.read32(Function.call(Windows:Stack:Record [Id]) + 8))):
+ )
+ noticed usize Y[u8 Id] (
+  if[Function.call(Windows:Stack:Maxed [Id])] (feed(0):) else()
+  feed(usize(Kernel.memory.read32(Function.call(Windows:Stack:Record [Id]) + 12))):
+ )
+ noticed usize Width[u8 Id] (
+  if[Function.call(Windows:Stack:Maxed [Id])] (feed(Function.call(Compositor:Canvas:Output [Function.call(Windows:Stack:WindowHead [Id]),1])):) else()
+  feed(usize(Kernel.memory.read32(Function.call(Windows:Stack:Record [Id]) + 16))):
+ )
+ noticed usize Height[u8 Id] (
+  if[Function.call(Windows:Stack:Maxed [Id])] (feed(Function.call(Windows:Stack:WorkHeight [Function.call(Windows:Stack:WindowHead [Id])])):) else()
+  feed(usize(Kernel.memory.read32(Function.call(Windows:Stack:Record [Id]) + 20))):
+ )
+ silent brain Trace[u8 Action, u8 Id] (
+  Kernel.serial.write("ZOS_WINDOW "):
+  if[Action == 0] (Kernel.serial.write("open"):) else if[Action == 1] (Kernel.serial.write("focus"):) else if[Action == 2] (Kernel.serial.write("move"):) else if[Action == 3] (Kernel.serial.write("maximize"):) else if[Action == 4] (Kernel.serial.write("restore"):) else if[Action == 5] (Kernel.serial.write("minimize"):) else (Kernel.serial.write("close"):)
+  Kernel.serial.write(" id="): Kernel.serial.number(u64(Id)):
+  Kernel.serial.write(" x="): Kernel.serial.number(u64(Function.call(Windows:Stack:X [Id]))):
+  Kernel.serial.write(" y="): Kernel.serial.number(u64(Function.call(Windows:Stack:Y [Id]))):
+  Kernel.serial.write(" w="): Kernel.serial.number(u64(Function.call(Windows:Stack:Width [Id]))):
+  Kernel.serial.write(" h="): Kernel.serial.number(u64(Function.call(Windows:Stack:Height [Id]))):
+  Kernel.serial.write(" focus="): Kernel.serial.number(u64(Function.call(Windows:Stack:Focused []))):
+  Kernel.serial.write("\n"):
+ )
+ silent brain RemoveRank[u8 Id] (
+  u8 I = 0:
+  loop (
+   if[I >= Count] (feed:) else()
+   if[Kernel.memory.read8(Order + usize(I)) == Id] (loop.end:) else()
+   I = I + 1:
+  )
+  Count = Count - 1:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   Kernel.memory.write8(Order + usize(I),Kernel.memory.read8(Order + usize(I) + 1)):
+   I = I + 1:
+  )
+ )
+ noticed brain Raise[u8 Id] (
+  if[not Function.call(Windows:Stack:Alive [Id]) or Id == Function.call(Windows:Stack:Focused [])] (feed:) else()
+  Function.call(Windows:Stack:RemoveRank [Id]):
+  Kernel.memory.write8(Order + usize(Count),Id):
+  Count = Count + 1:
+  Kernel.memory.write8(Function.call(Windows:Stack:Record [Id]) + 1,0):
+  DragId = 0:
+  Function.call(Windows:Stack:Trace [1,Id]):
+ )
+ noticed status Open[u8 Id, u8 Image, u32 Source, usize ClientW, usize ClientH] (
+  if[Records == 0 or Id == 0 or Id > 14 or Count >= 14 or Function.call(Windows:Stack:Alive [Id])] (feed(dead):) else()
+  usize W = Function.call(Compositor:Canvas:PrimaryWidth []):
+  usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+  usize Wide = W - 32:
+  usize Tall = H - 64:
+  if[W >= 800 and H >= 520] (Wide = W - 96: Tall = H - 126:) else()
+  if[Wide > 960] (Wide = 960:) else()
+  if[Tall > 496] (Tall = 496:) else()
+  if[ClientW > 0] (
+   Wide = ClientW:
+   if[Wide < 240] (Wide = 240:) else()
+   if[Wide > W - 32] (Wide = W - 32:) else()
+  ) else()
+  if[ClientH > 0] (
+   Tall = ClientH + 38:
+   if[Tall < 128] (Tall = 128:) else()
+   if[Tall > H - 64] (Tall = H - 64:) else()
+  ) else()
+  usize DX = W - Wide:
+  usize DY = H - 48 - Tall:
+  // Keep every new caption reachable and leave a strip of the previous window exposed.
+  usize Left = (DX / 2 + usize(Count) * 36) % (DX + 1):
+  usize Top = (DY / 2 + usize(Count) * 32) % (DY + 1):
+  usize R = Function.call(Windows:Stack:Record [Id]):
+  Kernel.memory.write32(R,1):
+  Kernel.memory.write8(R + 3,Image):
+  Kernel.memory.write32(R + 4,Source):
+  Kernel.memory.write32(R + 8,u32(Left)):
+  Kernel.memory.write32(R + 12,u32(Top)):
+  Kernel.memory.write32(R + 16,u32(Wide)):
+  Kernel.memory.write32(R + 20,u32(Tall)):
+  Kernel.memory.write8(Order + usize(Count),Id):
+  Count = Count + 1:
+  DragId = 0:
+  Function.call(Windows:Stack:Trace [0,Id]):
+  feed(alive):
+ )
+ noticed u8 FindPackage[u32 Index] (
+  u8 Id = 4:
+  loop (
+   if[Id > 11] (loop.end:) else()
+   if[Function.call(Windows:Stack:Alive [Id]) and Function.call(Windows:Stack:Catalog [Id]) == Index] (feed(Id):) else()
+   Id = Id + 1:
+  )
+  feed(0):
+ )
+ noticed u8 FreePackage[] (
+  u8 Id = 4:
+  loop (
+   if[Id > 11] (loop.end:) else()
+   if[not Function.call(Windows:Stack:Alive [Id])] (feed(Id):) else()
+   Id = Id + 1:
+  )
+  feed(0):
+ )
+ noticed brain Close[u8 Id] (
+  if[not Function.call(Windows:Stack:Alive [Id])] (feed:) else()
+  Function.call(Windows:Stack:RemoveRank [Id]):
+  Kernel.memory.write8(Function.call(Windows:Stack:Record [Id]),0):
+  DragId = 0:
+  Function.call(Windows:Stack:Trace [6,Id]):
+ )
+ noticed brain Minimize[u8 Id] (
+  if[not Function.call(Windows:Stack:Shown [Id])] (feed:) else()
+  Kernel.memory.write8(Function.call(Windows:Stack:Record [Id]) + 1,1):
+  DragId = 0:
+  Function.call(Windows:Stack:Trace [5,Id]):
+ )
+ noticed brain Maximize[u8 Id] (
+  if[not Function.call(Windows:Stack:Shown [Id])] (feed:) else()
+  usize R = Function.call(Windows:Stack:Record [Id]):
+  DragId = 0:
+  if[Function.call(Windows:Stack:Maxed [Id])] (
+   Kernel.memory.write8(R + 2,0):
+   Function.call(Windows:Stack:Trace [4,Id]):
+  ) else (
+   Kernel.memory.write8(R + 2,1):
+   Function.call(Windows:Stack:Trace [3,Id]):
+  )
+ )
+ noticed u8 Hit[usize PX, usize PY] (
+  u8 N = Count:
+  loop (
+   if[N == 0] (loop.end:) else()
+   N = N - 1:
+   u8 Id = Function.call(Windows:Stack:At [N]):
+   if[Function.call(Windows:Stack:Shown [Id])] (
+    usize Left = Function.call(Windows:Stack:X [Id]):
+    usize Top = Function.call(Windows:Stack:Y [Id]):
+    if[PX >= Left and PY >= Top and PX < Left + Function.call(Windows:Stack:Width [Id]) and PY < Top + Function.call(Windows:Stack:Height [Id])] (feed(Id):) else()
+   ) else()
+  )
+  feed(0):
+ )
+ noticed brain Grab[u8 Id, usize PX, usize PY] (
+  if[Function.call(Windows:Stack:Maxed [Id])] (feed:) else()
+  DragId = Id:
+  GrabX = PX - Function.call(Windows:Stack:X [Id]):
+  GrabY = PY - Function.call(Windows:Stack:Y [Id]):
+ )
+ noticed status Dragging[] (feed(DragId != 0):)
+ noticed status Drag[usize PX, usize PY, status Button] (
+  if[DragId == 0] (feed(dead):) else()
+  usize Left = 0:
+  usize Top = 0:
+  if[PX > GrabX] (Left = PX - GrabX:) else()
+  if[PY > GrabY] (Top = PY - GrabY:) else()
+  usize MaxX = Kernel.boot.framebufferWidth() - Function.call(Windows:Stack:Width [DragId]):
+  u32 Target = Function.call(Compositor:Canvas:HeadAt [PX]):
+  usize H = Function.call(Windows:Stack:WorkHeight [Target]):
+  usize Tall = Function.call(Windows:Stack:Height [DragId]):
+  usize MaxY = 0:
+  if[H > Tall] (MaxY = H - Tall:) else()
+  if[Left > MaxX] (Left = MaxX:) else()
+  if[Top > MaxY] (Top = MaxY:) else()
+  status Moved = Left != Function.call(Windows:Stack:X [DragId]) or Top != Function.call(Windows:Stack:Y [DragId]):
+  usize R = Function.call(Windows:Stack:Record [DragId]):
+  Kernel.memory.write32(R + 8,u32(Left)):
+  Kernel.memory.write32(R + 12,u32(Top)):
+  if[not Button] (Function.call(Windows:Stack:Trace [2,DragId]): DragId = 0:) else()
+  feed(Moved):
+ )
+ noticed u8 Next[] (
+  if[Count == 0] (feed(0):) else()
+  // Cycle in stable ID order so a third or fourth window is reachable too.
+  u8 Id = Function.call(Windows:Stack:Focused []):
+  u8 N = 0:
+  loop (
+   Id = Id % 14 + 1:
+   if[Function.call(Windows:Stack:Alive [Id])] (feed(Id):) else()
+   N = N + 1:
+   if[N >= 14] (loop.end:) else()
+  )
+  feed(0):
+ )
+)

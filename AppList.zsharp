@@ -1,0 +1,203 @@
+zsharp = type.script
+
+// Start's removable-package list. All selections are visible ordinals, resolved
+// to catalog indices before a launch or removal. Core shell tools never enter it.
+noticed room List[] (
+ status Open = dead:
+ status Confirm = dead:
+ status SaveError = dead:
+ status CleanupNotice = dead:
+ u32 Selected = 0:
+ u32 Total = 0:
+ u32 Text = 0xeef7f1:
+ u32 Muted = 0xb1c6bd:
+
+ noticed status IsOpen[] (feed(Open):)
+ noticed brain Exit[] (Open = dead: Confirm = dead:)
+
+ noticed status Available[u32 Index] (
+  if[Index >= Function.call(Apps.Catalog:Files:Count [])] (feed(dead):) else()
+  usize Key = Function.call(Apps.Catalog:Files:Key [Index]):
+  feed(Key != 0 and not Function.call(Preloads:Store:IsRemoved [Key])):
+ )
+
+ silent u32 IndexAt[u32 Row] (
+  u32 Count = Function.call(Apps.Catalog:Files:Count []):
+  u32 Index = 0:
+  u32 Seen = 0:
+  loop (
+   if[Index >= Count] (loop.end:) else()
+   if[Function.call(AppList:List:Available [Index])] (
+    if[Seen == Row] (feed(Index):) else()
+    Seen = Seen + 1:
+   ) else()
+   Index = Index + 1:
+  )
+  feed(0xffffffff):
+ )
+
+ silent brain Refresh[] (
+  u32 Index = 0:
+  u32 Count = Function.call(Apps.Catalog:Files:Count []):
+  Total = 0:
+  loop (
+   if[Index >= Count] (loop.end:) else()
+   if[Function.call(AppList:List:Available [Index])] (Total = Total + 1:) else()
+   Index = Index + 1:
+  )
+  if[Total == 0] (Selected = 0:) else if[Selected >= Total] (Selected = Total - 1:) else()
+  Kernel.serial.write("ZOS_PRELOAD_LIST count="):
+  Kernel.serial.number(u64(Total)):
+  Kernel.serial.write("\n"):
+ )
+ noticed brain Enter[] (
+  Open = alive: Confirm = dead: SaveError = dead: Selected = 0: CleanupNotice = dead:
+  Function.call(AppList:List:Refresh []):
+ )
+
+ silent brain Name[u32 Index, usize X, usize Y, usize Right, u32 Size] (
+  usize Ptr = Function.call(Apps.Catalog:Files:Name [Index]):
+  if[Ptr == 0] (feed:) else()
+  u32 N = 0:
+  loop (
+   if[N >= 255] (loop.end:) else()
+   u8 Ch = Kernel.memory.read8(Ptr + usize(N)):
+   if[Ch == 0] (loop.end:) else()
+   u32 Advance = Function.call(Font:Ui:Glyph [Ch, X, Y, Text, Size, Right]):
+   if[Advance == 0] (loop.end:) else()
+   X = X + usize(Advance):
+   N = N + 1:
+  )
+ )
+
+ noticed brain TileName[u32 Index, usize X, usize Y, usize Width] (
+  usize Ptr = Function.call(Apps.Catalog:Files:Name [Index]):
+  if[Ptr == 0] (feed:) else()
+  usize Length = 0:
+  loop (
+   if[Length >= (Width - 8) / 7 or Kernel.memory.read8(Ptr + Length) == 0] (loop.end:) else()
+   Length = Length + 1:
+  )
+  Function.call(AppList:List:Name [Index, X + (Width - Length * 7) / 2, Y, X + Width - 3, 13]):
+ )
+
+ noticed brain Draw[usize L, usize T, usize Footer, u32 Accent] (
+  if[Confirm] (
+   Kernel.graphics.text(L + 30, T + 21, "Uninstall package?", Text, 24):
+   Function.call(AppList:List:Name [Function.call(AppList:List:IndexAt [Selected]), L + 32, T + 79, L + 460, 19]):
+   if[Function.call(Preloads:Store:IsLive [])] (
+    Kernel.graphics.text(L + 32, T + 123, "This live session will forget the package until reboot.", Muted, 15):
+   ) else (
+    Kernel.graphics.text(L + 32, T + 123, "Remove this package from the installed apps on this device.", Muted, 15):
+   )
+   if[SaveError] (Kernel.graphics.text(L + 32, T + 163, "Could not save the change. The package is still installed.", 0xffbe9f, 14):) else()
+   Function.call(Taskbar:Chrome:Round [L + 246, Footer + 12, 96, 34, 0x334a3e]):
+   Kernel.graphics.text(L + 267, Footer + 21, "Cancel", Text, 14):
+   Function.call(Taskbar:Chrome:Round [L + 350, Footer + 12, 110, 34, Accent]):
+   Kernel.graphics.text(L + 378, Footer + 21, "Uninstall", 0x10271b, 14):
+   feed:
+  ) else()
+  Kernel.graphics.text(L + 30, T + 17, "Installed apps", Text, 26):
+  Function.call(Taskbar:Chrome:Round [L + 369, T + 18, 91, 32, 0x334a3e]):
+  Kernel.graphics.text(L + 383, T + 26, "<   Pinned", Text, 14):
+  u32 Start = Selected / 4 * 4:
+  if[Total == 0] (Kernel.graphics.text(L + 32, T + 95, "No removable apps or games are installed.", Muted, 16):) else()
+  u32 Row = 0:
+  loop (
+   if[Row >= 4 or Start + Row >= Total] (loop.end:) else()
+   u32 Index = Function.call(AppList:List:IndexAt [Start + Row]):
+   u8 Kind = Function.call(Apps.Catalog:Files:Kind [Index]):
+   usize Y = T + 65 + usize(Row * 44):
+   if[Start + Row == Selected] (
+    Function.call(Taskbar:Chrome:Round [L + 24, Y, 444, 41, 0x314b3d]):
+    Kernel.graphics.rectangle(L + 25, Y + 11, 3, 19, Accent):
+   ) else()
+   Function.call(Taskbar:Chrome:Icon [Function.call(AppList:List:Icon [Index, Kind]), L + 37, Y + 7]):
+   Function.call(AppList:List:Name [Index, L + 78, Y + 4, L + 282, 16]):
+   if[Kind == 2] (Kernel.graphics.text(L + 78, Y + 24, "Game", Muted, 12):) else (Kernel.graphics.text(L + 78, Y + 24, "App", Muted, 12):)
+   Function.call(Taskbar:Chrome:Round [L + 290, Y + 6, 70, 29, 0x324c40]):
+   if[Function.call(Launcher:Apps:Pinned [u8(64 + Index)])] (
+    Kernel.graphics.text(L + 308, Y + 13, "Unpin", Text, 13):
+   ) else (Kernel.graphics.text(L + 313, Y + 13, "Pin", Text, 13):)
+   Function.call(Taskbar:Chrome:Round [L + 368, Y + 6, 88, 29, 0x3b4f43]):
+   Kernel.graphics.text(L + 385, Y + 13, "Uninstall", Text, 13):
+   Row = Row + 1:
+  )
+  Kernel.graphics.rectangle(L + 1, Footer, 490, 1, 0x3d5045):
+  if[CleanupNotice] (Kernel.graphics.text(L + 25, Footer + 20, "Disk cleanup will retry on restart.", Muted, 13):) else if[Total > 0] (Kernel.graphics.text(L + 30, Footer + 20, "Enter open    P pin / unpin    R remove", Muted, 14):) else()
+  if[Total > 4] (
+   if[Start > 0] (
+    Function.call(Taskbar:Chrome:Round [L + 286, Footer + 13, 83, 32, 0x334a3e]):
+    Kernel.graphics.text(L + 296, Footer + 21, "< Previous", Text, 13):
+   ) else()
+   if[Start + 4 < Total] (
+    Function.call(Taskbar:Chrome:Round [L + 377, Footer + 13, 83, 32, 0x334a3e]):
+    Kernel.graphics.text(L + 393, Footer + 21, "Next >", Text, 13):
+   ) else()
+  ) else()
+ )
+
+ noticed u8 Icon[u32 Index, u8 Kind] (
+  usize Key = Function.call(Apps.Catalog:Files:Key [Index]):
+  if[Key != 0] (
+   // Keep the built-in artwork attached to the PID when catalog order changes.
+   // These are the first eight SHA-256 bytes of zos_colorlab and zos_limecatch.
+   u64 Prefix = Kernel.memory.read64(Key):
+   if[Prefix == 0xb12c5b0556927abd] (feed(5):) else if[Prefix == 0x6acc3b27648d2b86] (feed(6):) else()
+  ) else()
+  feed(Kind + 7):
+ )
+
+ // Actions 1..8 mean back, open, remove, previous/next row, previous/next page, dismiss.
+ noticed brain Input[u8 Action, status Click, usize X, usize Y] (
+  usize L = (Function.call(Compositor:Canvas:PrimaryWidth []) - 492) / 2:
+  usize H = Function.call(Taskbar:Chrome:MenuHeight []):
+  usize T = Function.call(Compositor:Canvas:PrimaryHeight []) - 60 - H:
+  usize Footer = T + H - 59:
+  u32 Start = Selected / 4 * 4:
+  if[Click] (
+   if[X < L or X >= L + 492 or Y < T or Y >= T + H] (Action = 8:) else if[Confirm] (
+    if[Y >= Footer + 12 and Y < Footer + 46] (
+     if[X >= L + 246 and X < L + 342] (Action = 1:) else if[X >= L + 350 and X < L + 460] (Action = 2:) else()
+    ) else()
+   ) else if[X >= L + 369 and X < L + 460 and Y >= T + 18 and Y < T + 50] (Action = 1:) else if[Y >= T + 65 and Y < T + 241 and X >= L + 24 and X < L + 468] (
+    usize DY = Y - T - 65:
+    u32 Row = Start + u32(DY / 44):
+    if[Row < Total and DY % 44 < 41] (
+     Selected = Row:
+     if[X >= L + 290 and X < L + 360 and DY % 44 >= 6 and DY % 44 < 35] (Action = 9:) else if[X >= L + 368 and X < L + 456 and DY % 44 >= 6 and DY % 44 < 35] (Action = 3:) else (Action = 2:)
+    ) else()
+   ) else if[Y >= Footer + 13 and Y < Footer + 45] (
+    if[X >= L + 286 and X < L + 369 and Start > 0] (Action = 6:) else if[X >= L + 377 and X < L + 460 and Start + 4 < Total] (Action = 7:) else()
+   ) else()
+  ) else()
+  if[Action == 0] (feed:) else if[Action == 8] (Function.call(Main:Kernel:ToggleStart []): feed:) else()
+  if[Confirm] (
+   if[Action == 1] (
+    Confirm = dead: SaveError = dead: Kernel.serial.write("ZOS_PRELOAD_CANCEL\n"):
+   ) else if[Action == 2] (
+    u32 Index = Function.call(AppList:List:IndexAt [Selected]):
+    if[Function.call(AppList:List:Available [Index]) and Function.call(Preloads:Store:Remove [Index])] (
+     Confirm = dead: SaveError = dead: CleanupNotice = Function.call(Preloads:Store:CleanupPending []):
+     Function.call(Main:Kernel:ForgetCatalog [Index]):
+     Function.call(AppList:List:Refresh []):
+    ) else (SaveError = alive:)
+   ) else (feed:)
+  ) else if[Action == 1] (
+   Function.call(AppList:List:Exit []):
+  ) else if[Total == 0] (feed:) else if[Action == 2] (
+   Function.call(Main:Kernel:OpenCatalog [Function.call(AppList:List:IndexAt [Selected])]):
+   feed:
+  ) else if[Action == 9] (
+   Function.call(Launcher:Apps:TogglePin [u8(64 + Function.call(AppList:List:IndexAt [Selected]))]):
+  ) else if[Action == 3] (
+   Confirm = alive: SaveError = dead:
+   Kernel.serial.write("ZOS_PRELOAD_CONFIRM index="):
+   Kernel.serial.number(u64(Function.call(AppList:List:IndexAt [Selected]))):
+   Kernel.serial.write("\n"):
+  ) else if[Action == 4 and Selected > 0] (Selected = Selected - 1:) else if[Action == 5 and Selected + 1 < Total] (
+   Selected = Selected + 1:
+  ) else if[Action == 6 and Start > 0] (Selected = Start - 4:) else if[Action == 7 and Start + 4 < Total] (Selected = Start + 4:) else (feed:)
+  Function.call(Main:Kernel:RefreshStart []):
+ )
+)

@@ -1,0 +1,57 @@
+{
+  "name": "hlsl",
+  "scopeName": "source.hlsl",
+  "fileTypes": [
+    "hlsl",
+    "hlsli",
+    "glsl",
+    "vert",
+    "frag",
+    "comp"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": "//.*$"
+    },
+    {
+      "name": "comment.block",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.hlsl",
+      "match": "\\b(?:attribute|bool|break|const|continue|discard|else|false|float|float2|float3|float4|for|half|if|in|inout|int|layout|mat4|out|return|sampler2D|static|struct|texture|true|uniform|vec2|vec3|vec4|void|while)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

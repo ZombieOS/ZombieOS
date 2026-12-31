@@ -1,0 +1,5 @@
+zsharp = type.script
+
+noticed room Backdrop[] (
+ noticed brain Draw[] import[zos_draw_backdrop]:
+)

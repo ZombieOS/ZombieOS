@@ -1,0 +1,15 @@
+zsharp = type.script
+
+// The probe links its own SysV entry point for INT 0x80.
+// The only permitted services in this boot probe are ABI version and exit.
+noticed room Kernel[] (
+ silent u64 Invoke[u64 Service, u64 Argument] import[zos_probe_syscall]:
+
+ noticed brain Start[] (
+  u64 Version = Function.call(Probe:Kernel:Invoke [1, 0]):
+  u64 Denied = Function.call(Probe:Kernel:Invoke [32767, 0]):
+  u64 Result = 1:
+  if[Version == 1 and Denied == 0xffffffffffffffff] (Result = 0:) else()
+  u64 Ignored = Function.call(Probe:Kernel:Invoke [0, Result]):
+ )
+)

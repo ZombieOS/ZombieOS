@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Adapt OS filenames, inspect universal packages and publish the Z# outputs together."""
+import argparse
+import binascii
+import fcntl
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+PROJECT = TOOLS.parent
+SUFFIXES = {".zapp": 1, ".zgame": 2}
+MAX_PACKAGE = 4 * 1024 * 1024  # ZOS_PACKAGE_MAX_BYTES in native/package.h
+MAX_INSTALLABLE = 127
+COPY_BLOCK = 256 * 1024
+
+
+@dataclass
+class Member:
+    offset: int
+    size: int
+    digest: bytes
+    pid: bytes
+    title: str
+    kind: int
+    tag: str
+
+
+def inputs(directory, programs, *, preload=False):
+    demos = [] if programs is None else [programs / "ColorLab.zapp", programs / "LimeCatch.zgame"]
+    extras = []
+    for path in directory.iterdir():
+        if path.suffix.lower() in SUFFIXES and "." in path.name.lstrip("."):
+            if len(extras) + len(demos) >= zipfile.ZIP_FILECOUNT_LIMIT:
+                raise ValueError("too many entries for a classic ZIP")
+            extras.append(path)
+    files = demos + sorted(extras, key=lambda p: (p.name.casefold(), p.name))
+    if preload:
+        return files  # A raw preload has no ZIP filenames, only package IDs.
+    seen = set()
+    for path in files:
+        if path.name in seen:
+            raise ValueError(f"duplicate filename: {path.name}")
+        seen.add(path.name)
+    return files
+
+
+def archive_name(filename):
+    # ZIP names are UTF-8. Preserve ordinary names; escape unsafe path characters
+    # and individual bytes of non-UTF-8 Unix names into reversible flat names.
+    result = []
+    for char in filename:
+        if char in '%\\/:*?"<>|' or not char.isprintable():
+            result.extend(f"%{b:02X}" for b in os.fsencode(char))
+        else:
+            result.append(char)
+    return "".join(result)
+
+
+def build_inspector(directory):
+    binary = directory / "inspect-optional"
+    command = os.environ.get("ZSHARP_KERNEL_HOST_CC") or os.environ.get("CC") or "cc"
+    compiler = [command] if os.path.isfile(command) else shlex.split(command)
+    subprocess.run([*compiler, "-std=c11", "-O2", str(TOOLS / "inspect_optional.c"),
+                    str(PROJECT / "native/package.c"), str(PROJECT / "native/sha256.c"),
+                    "-o", str(binary)], check=True)
+    return binary
+
+
+def inspect(inspector, path, data):
+    if not data.startswith(b"ZSPKG1\r\n"):
+        return None
+    result = subprocess.run([inspector, str(len(data))], input=data, stdout=subprocess.PIPE)
+    if result.returncode == 3:
+        return None
+    if result.returncode:
+        raise ValueError(f"invalid package {path.name}: package reader exited {result.returncode}")
+    kind, pid, title, raw_tag = result.stdout.split(b"\n", 3)
+    if int(kind) != SUFFIXES[path.suffix.lower()]:
+        raise ValueError(f"package type disagrees with extension: {path.name}")
+    tag = raw_tag.rstrip(b"\r\n")
+    # Limit untrusted metadata before it crosses the text-only CLI boundary.
+    label = tag.lower().decode("ascii") if len(tag) <= 32 and tag.isalpha() else ""
+    return int(kind), label, pid, title.decode("utf-8", "replace").encode("ascii", "replace").decode()
+
+
+def guest_target(source, path, size):
+    """Locate the directly readable ZOS member of a universal desktop package."""
+    header = source.read(30)
+    source.seek(0)
+    if header[:8] == b"ZSPKG1\r\n" and size <= MAX_PACKAGE:
+        return 0, source.read(size)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        return None
+    _, version, flags, method, _, _, crc, stored, length, namesize, extra = struct.unpack("<4s5H3I2H", header)
+    if not (12 <= namesize <= 267):
+        return None
+    source.seek(30)
+    name = source.read(namesize)
+    prefix = b"targets/zos/"
+    if not name.startswith(prefix):
+        return None
+    leaf = name[len(prefix):]
+    if (version > 20 or flags not in (0, 0x800) or method != zipfile.ZIP_STORED or extra or
+            not 0 < stored == length <= MAX_PACKAGE or len(name) != namesize or
+            not leaf or any(c < 32 or c > 126 or c in b"/\\:" for c in leaf) or
+            not leaf.lower().endswith(path.suffix.lower().encode("ascii")) or 30 + namesize + length > size):
+        raise ValueError(f"invalid directly readable ZOS target in {path.name}")
+    offset = 30 + namesize
+    with zipfile.ZipFile(source) as package:
+        matches = [entry for entry in package.infolist() if entry.filename == name.decode("ascii")]
+        if len(matches) != 1 or package.comment != b"ZSHARP-UNBYTECODED-1":
+            raise ValueError(f"invalid universal Z# package: {path.name}")
+        entry = matches[0]
+        if (entry.header_offset != 0 or entry.file_size != length or entry.compress_size != stored or
+                entry.compress_type != method or entry.flag_bits != flags or entry.CRC != crc):
+            raise ValueError(f"ZOS target directory disagrees with local header: {path.name}")
+        data = package.read(entry)
+    if not data.startswith(b"ZSPKG1\r\n") or binascii.crc32(data) != crc:
+        raise ValueError(f"invalid native ZOS payload in {path.name}")
+    return offset, data
+
+
+def release_tool(action, source, destination):
+    compiler = os.environ.get("ZOS_ZSHARP") or os.environ.get("ZSHARP") or "zsharp"
+    env = {**os.environ, "ZSHARP_SKIP_UPDATE_CHECK": "1", "ZSHARP_SKIP_DESKTOP_INTEGRATION": "1",
+           "ZSHARP_SKIP_ASSOCIATION_INSTALL": "1"}
+    result = subprocess.run([compiler, "run", TOOLS / "Packages/Release.zsharp", "--", action,
+                             source, destination], env=env, check=True, stdout=subprocess.PIPE)
+    if not destination.is_file() or not destination.stat().st_size:
+        raise ValueError(f"Z# did not produce {destination.name}")
+    return result.stdout.decode("utf-8").strip()
+
+
+def write_catalog(path, members, release=None):
+    rows = [dict(name=m.title, folded=m.title.lower(), tag=m.tag, kind=m.kind,
+                 offset=m.offset, size=m.size, sha256=m.digest.hex(),
+                 pid=m.pid.decode("ascii")) for m in members]
+    metadata = path.with_name("catalog-input.json")
+    metadata.write_text(json.dumps(dict(optional=release is not None, entries=rows,
+                                        **(release or {}))), encoding="ascii")
+    release_tool("catalog", metadata, path)
+
+
+def store_archive(files, target):
+    # FS.storeZip takes each input's basename. Keep the original fast path
+    # for large universal packages and stage only names that need escaping.
+    manifest = target.with_name("paths.txt")
+    paths, snapshots = [], []
+    for path in files:
+        path = path.absolute()
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise ValueError(f"expected a nonempty regular file: {path}")
+        name = archive_name(path.name)
+        source = path
+        if name != path.name or "\n" in str(path) or os.fsencode(path).decode("utf-8", "replace") != str(path):
+            source = target.parent / "aliases" / name
+            source.parent.mkdir(exist_ok=True)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream, source.open("xb") as alias:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError(f"expected regular file: {path}")
+                shutil.copyfileobj(stream, alias, COPY_BLOCK)
+        paths.append(str(source))
+        snapshots.append((path, info))
+    manifest.write_text("".join(path + "\n" for path in paths), encoding="utf-8")
+    digest = release_tool("archive", manifest, target)
+    if len(digest) != 64 or len(bytes.fromhex(digest)) != 32:
+        raise ValueError("missing or invalid archive digest")
+    for path, before in snapshots:
+        after = path.lstat()
+        if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+            raise ValueError(f"package changed during bundling: {path}")
+    return digest
+
+
+def archived_member(archive, info, path, inspector):
+    # Inspect the finished ZIP, not a second read of the input. Catalog offsets
+    # refer to actual stored bytes, including the first target in a desktop ZIP.
+    name = archive_name(path.name)
+    if (info.filename != name or info.compress_type != zipfile.ZIP_STORED or
+            info.flag_bits not in (0, 0x800) or info.extra or not info.file_size):
+        raise ValueError(f"unexpected Z# archive member for {path.name}")
+    with archive.open(info) as source:
+        target = guest_target(source, path, info.file_size)
+    fields = None if target is None else inspect(inspector, path, target[1])
+    if not fields:
+        print(f"  {path.name}: distributed, unsupported by this guest loader", file=sys.stderr)
+        return None
+    kind, tag, pid, title = fields
+    relative_offset, sample = target
+    offset = info.header_offset + 30 + len(name.encode("utf-8")) + relative_offset
+    return Member(offset, len(sample), hashlib.sha256(sample).digest(), pid, title, kind, tag)
+
+
+def publish_outputs(pairs):
+    # All staging files are beside their destination, in private directories.
+    # Publish the large archive last. Preserve old outputs on any rename error.
+    with ExitStack() as locks:
+        for parent in sorted({target.parent for _, target in pairs}):
+            fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY)
+            locks.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        for _, path in pairs:
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ValueError(f"expected a regular output file: {path}")
+        with ExitStack() as undo:
+            for i, (staged, target) in enumerate(pairs):
+                previous = staged.with_name(f"backup-{i}")
+                if i + 1 < len(pairs) and target.exists():
+                    shutil.copy2(target, previous)
+                os.replace(staged, target)
+                if previous.exists():
+                    undo.callback(os.replace, previous, target)
+                else:
+                    undo.callback(target.unlink)
+            undo.pop_all()
+
+
+def publish(archive_path, out, catalog_path, catalog):
+    publish_outputs([(catalog_path, catalog), (archive_path, out)])
+
+
+def register(member, pids):
+    if member.pid in pids:
+        if member.digest != pids[member.pid]:
+            raise ValueError(f"conflicting packages share PID {member.pid.decode()!r}")
+        return False
+    if len(pids) >= MAX_INSTALLABLE:
+        raise ValueError(f"at most {MAX_INSTALLABLE} installable packages are supported")
+    pids[member.pid] = member.digest
+    return True
+
+
+def build_preload(args):
+    """Serve build-programs --catalog without a second C++ parser or Unicode table."""
+    files = inputs(args.preinstalled, args.programs, preload=True)
+    target = args.catalog.parent.resolve() / args.catalog.name
+    names = ("preload.bin", "preload.json", "preload.index")
+    outputs = [target.parent / name for name in names] + [target]
+    if len(set(outputs)) != 4 or any(p.resolve() in outputs for p in files):
+        raise ValueError("catalog outputs must be distinct from each other and input packages")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+        stage = Path(temp)
+        inspector = build_inspector(stage)
+        members, pids = [], {}
+        offset = 0
+        for path in files:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"expected a regular file: {path}")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_PACKAGE:
+                    raise ValueError(f"expected a regular file up to 4 MiB: {path}")
+                data = source.read(info.st_size + 1)
+                if len(data) != info.st_size:
+                    raise ValueError(f"package changed while reading: {path}")
+            fields = inspect(inspector, path, data)
+            if not fields:
+                raise ValueError(f"invalid or unsupported package: {path}")
+            kind, tag, pid, title = fields
+            member = Member(offset, len(data), hashlib.sha256(data).digest(), pid, title, kind, tag)
+            if not register(member, pids):
+                continue
+            if member.offset + member.size > 35 * 1024 * 1024:
+                raise ValueError("preload exceeds the 35 MiB system partition")
+            members.append(member)
+            (stage / f"package-{len(members)-1}").write_bytes(data)
+            offset += len(data)
+        rows = [dict(pid=m.pid.decode("ascii"), name=m.title, kind=m.kind, offset=m.offset,
+                     size=m.size, sha256=m.digest.hex()) for m in members]
+        (stage / "preload.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="ascii")
+        write_catalog(stage / "catalog.c", members)
+        publish_outputs(list(zip([stage / name for name in (*names, "catalog.c")], outputs)))
+
+
+def build(args):
+    files = inputs(args.preinstalled, args.programs)
+    out = args.output.parent.resolve() / args.output.name
+    catalog = args.catalog.parent.resolve() / args.catalog.name
+    if out == catalog or out in (p.resolve() for p in files) or catalog in (p.resolve() for p in files):
+        raise ValueError("output paths must be distinct from each other and input files")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    # Both files publish only after the archive is closed, validated and pinned;
+    # put staging on each target's filesystem so renames remain atomic.
+    with tempfile.TemporaryDirectory(dir=out.parent) as zip_temp, tempfile.TemporaryDirectory(dir=catalog.parent) as c_temp:
+        archive_path = Path(zip_temp) / "apps.zip"
+        catalog_path = Path(c_temp) / "catalog.c"
+        inspector = build_inspector(Path(c_temp))
+        members, pids = [], {}
+        skipped = 0
+        sha = store_archive(files, archive_path)
+        size = archive_path.stat().st_size
+        with zipfile.ZipFile(archive_path) as archive:
+            entries = archive.infolist()
+            if len(entries) != len(files):
+                raise ValueError("unexpected number of Z# archive members")
+            for path, info in zip(files, entries):
+                member = archived_member(archive, info, path, inspector)
+                if member is None:
+                    skipped += 1
+                    continue
+                if register(member, pids):
+                    members.append(member)
+        if sum((m.size + 511) // 512 * 512 for m in members) > 35 * 1024 * 1024:
+            raise ValueError("installable packages exceed the current 35 MiB system partition")
+        write_catalog(catalog_path, members, dict(skipped=skipped, size=size, sha256=sha))
+        publish(archive_path, out, catalog_path, catalog)
+    print(f"{out} ({size} bytes, {len(members)} installable, {skipped} unsupported)\nSHA-256 {sha}")
+
+
+def stage_live_package(stage, filename):
+    # The ZIP alongside the ISO tree is the exact release pinned in its kernel.
+    leaf = Path(filename)
+    if leaf.name != filename or leaf.suffix.lower() not in SUFFIXES:
+        raise ValueError("expected the filename of a package from the optional release")
+    apps = stage / "Apps"
+    apps.mkdir(exist_ok=True)
+    path = apps / archive_name(filename)
+    with zipfile.ZipFile(stage.parent / "optional-apps.zip") as archive:
+        with archive.open(path.name) as source, path.open("wb") as output:
+            shutil.copyfileobj(source, output, COPY_BLOCK)
+    with path.open("rb") as source:
+        target = guest_target(source, path, path.stat().st_size)
+    if target is None:
+        raise ValueError(f"{filename} has no runnable ZombieOS target")
+    payload = target[1]
+    with tempfile.TemporaryDirectory(dir=stage.parent) as scratch:
+        metadata = inspect(build_inspector(Path(scratch)), path, payload)
+    if not metadata:
+        raise ValueError(f"{filename} is not a supported Z# package")
+    (stage / "boot/preload.bin").write_bytes(payload)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preinstalled", type=Path,
+                        default=Path(os.environ.get("ZOS_PREINSTALLED_DIR", PROJECT / "PreInstalledStuff")))
+    parser.add_argument("--programs", type=Path, help="also distribute both compiled demo programs from this directory")
+    parser.add_argument("--output", type=Path, default=PROJECT / "build/optional-apps.zip")
+    parser.add_argument("--catalog", type=Path, default=PROJECT / "build/optional_release.c")
+    parser.add_argument("--preload", action="store_true", help="build raw preload data and indexes")
+    parser.add_argument("--stage-live-package", nargs=2, metavar=("ISO_TREE", "FILENAME"),
+                        help="stage one optional app or game and its runnable target on a live ISO")
+    try:
+        args = parser.parse_args()
+        if args.stage_live_package:
+            stage, filename = args.stage_live_package
+            stage_live_package(Path(stage), filename)
+        elif args.preload:
+            build_preload(args)
+        else:
+            build(args)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile, zipfile.LargeZipFile) as error:
+        sys.exit(f"build-optional-bundle: {error}")
+
+
+if __name__ == "__main__":
+    main()

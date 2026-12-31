@@ -1,0 +1,38 @@
+zsharp = type.script
+
+noticed room Machine[] (
+ usize Mapped = 0:
+ usize Span = 0:
+ u32 Controller:
+ status Intel = dead:
+ status Passive = alive:
+
+ // The platform returns the controller mapping and writes its span through SpanAddress.
+ silent usize MapController[u32 ConfigAddress, out[usize] SpanAddress] import[zos_map_xhci]:
+
+ noticed brain Setup[u32 ConfigAddress] (
+  if[ConfigAddress != Controller and ConfigAddress != 0] (
+   Controller = ConfigAddress:
+   Intel = u16(Function.call(Drivers.Pci:Bus:ReadConfig32 [ConfigAddress, 0])) == 0x8086:
+   Mapped = Function.call(Platform:Machine:MapController [ConfigAddress, Kernel.memory.addressOf(Span)]):
+   Passive = Kernel.bits.and(Span, 1) == 0:
+   Span = Kernel.bits.and(Span, Kernel.bits.not(usize(1))):
+  ) else()
+ )
+ noticed status IsIntel[] (feed(Intel):)
+ // Called for a controller whose writable BAR grant has been validated.
+ noticed status BusMaster[u32 Address,status Enabled] (
+  if[Address == 0] (feed(dead):) else()
+  u32 Flags = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 4]):
+  if[Flags == 0xffffffff or Kernel.bits.and(Flags, 2) == 0] (feed(dead):) else()
+  if[Enabled] (Flags = Kernel.bits.or(Flags, 4):) else (Flags = Kernel.bits.and(Flags, 0xfffb):)
+  // Write the PCI Command word only. Some status bits are write-one-to-clear.
+  Kernel.io.write32(0xcf8, Address + 4):
+  Kernel.io.write16(0xcfc, u16(Flags)):
+  u32 Check = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 4]):
+  feed(Check != 0xffffffff and Kernel.bits.and(Check, 6) == Kernel.bits.and(Flags, 6)):
+ )
+ noticed status InventoryOnly[] (feed(Passive):)
+ noticed usize XhciMmio[] (feed(Mapped):)
+ noticed usize XhciSpan[] (feed(Span):)
+)

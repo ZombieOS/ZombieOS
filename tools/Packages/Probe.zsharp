@@ -1,0 +1,57 @@
+zsharp = type.script
+
+noticed room Probe[] (
+ import ZSharp.CLI():
+
+ silent text() Emit = ["kernel-emit", "", "Probe:Kernel:Start", ""]:
+ silent text() Component = ["--output", ""]:
+ silent text() Link = ["--invoke-cc", "", "", "-I", "", "-m64", "-std=gnu11", "-O2", "-ffreestanding",
+     "-fno-builtin", "-fno-pic", "-fno-stack-protector", "-mno-red-zone", "-mgeneral-regs-only",
+     "-ffunction-sections", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none,--gc-sections,-z,max-page-size=4096",
+     "-T", "", "", "", "-o", ""]:
+
+ silent brain Embed[text Elf, text Destination] (
+  // Reject oversized files without bringing their contents into the VM.
+  if[FS.readHex(Elf, 131072, 1) != ""] (
+   CLI.error("Z# boot probe exceeds embedded file size limit"):
+   CLI.exit(1):
+  ) else()
+  text Out = "const unsigned char zos_user_image[] = {":
+  number Offset = 0:
+  loop (
+   text Hex = FS.readHex(Elf, Offset, 2048):
+   if[Hex == ""] (loop.end:) else()
+   Out = Out + Regex.replace(Hex, "(..)", "0x$1,"):
+   Offset = Offset + 2048:
+  )
+  if[Offset == 0] (CLI.error("Z# boot probe is empty"): CLI.exit(1):) else()
+  Out = Out + "};\n":
+  FS.replaceText(Destination, Out + "const __SIZE_TYPE__ zos_user_image_size = sizeof(zos_user_image);\n"):
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 7] (CLI.exit(2):) else()
+  text Root = Args[0]:
+  text Scratch = Args[1]:
+  text Source = Path.join(Scratch, "Probe.zsharp"):
+  FS.writeNew(Source, FS.readText(Path.join(Root, "user/Probe.zsharp.in"))):
+  Emit.set[1] = Path.join(Scratch, "probe.c"):
+  Emit.set[3] = "Probe=" + Source:
+  CLI.check(Args[2], Emit):
+
+  Link.set[1] = Args[3]:
+  if[Args[6] != ""] (
+   Component.set[1] = Path.join(Scratch, "chromium.o"):
+   CLI.check(Args[6], Component):
+   Link.set[2] = Component[1]:
+  ) else()
+  Link.set[4] = Args[4]:
+  Link.set[20] = Path.join(Root, "user/probe.ld"):
+  Link.set[21] = Emit[1]:
+  Link.set[22] = Path.join(Root, "user/probe_start.S"):
+  Link.set[24] = Path.join(Scratch, "probe.elf"):
+  CLI.check(Path.join(Root, "tools/build-probe"), Link):
+  Function.call(Probe:Probe:Embed [Link[24], Args[5]]):
+ )
+)

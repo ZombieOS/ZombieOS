@@ -1,0 +1,81 @@
+zsharp = type.script
+
+// Dynamic account and device names use the same 5x7 cell as the kernel font.
+// The low byte of each mask is its top row; bit 4 is the leftmost pixel.
+noticed room Font[] (
+ silent u64 Bitmap[u8 Ch] (
+  if[Ch == 97] (feed(0x0f110f010e0000):) else() // a
+  if[Ch == 98] (feed(0x1e111119161010):) else() // b
+  if[Ch == 99] (feed(0x0e1110110e0000):) else() // c
+  if[Ch == 100] (feed(0x0f1111130d0101):) else() // d
+  if[Ch == 101] (feed(0x0e101f110e0000):) else() // e
+  if[Ch == 102] (feed(0x0808081c080906):) else() // f
+  if[Ch == 103] (feed(0x0e010f110f0000):) else() // g
+  if[Ch == 104] (feed(0x11111119161010):) else() // h
+  if[Ch == 105] (feed(0x0e0404040c0004):) else() // i
+  if[Ch == 106] (feed(0x0c120202060002):) else() // j
+  if[Ch == 107] (feed(0x12141814121010):) else() // k
+  if[Ch == 108] (feed(0x0e04040404040c):) else() // l
+  if[Ch == 109] (feed(0x151515151a0000):) else() // m
+  if[Ch == 110] (feed(0x11111119160000):) else() // n
+  if[Ch == 111] (feed(0x0e1111110e0000):) else() // o
+  if[Ch == 112] (feed(0x10101e111e0000):) else() // p
+  if[Ch == 113] (feed(0x01010f110f0000):) else() // q
+  if[Ch == 114] (feed(0x10101019160000):) else() // r
+  if[Ch == 115] (feed(0x1e010e100f0000):) else() // s
+  if[Ch == 116] (feed(0x060908081c0808):) else() // t
+  if[Ch == 117] (feed(0x0d131111110000):) else() // u
+  if[Ch == 118] (feed(0x040a1111110000):) else() // v
+  if[Ch == 119] (feed(0x0a151511110000):) else() // w
+  if[Ch == 120] (feed(0x110a040a110000):) else() // x
+  if[Ch == 121] (feed(0x0e010f11110000):) else() // y
+  if[Ch == 122] (feed(0x1f0804021f0000):) else() // z
+  if[Ch == 34] (feed(0x000000000a0a0a):) else() // "
+  if[Ch == 36] (feed(0x041e050e140f04):) else() // $
+  if[Ch == 37] (feed(0x130b0804021a19):) else() // %
+  if[Ch == 38] (feed(0x0d12150814120c):) else() // &
+  if[Ch == 39] (feed(0x00000000080404):) else() // '
+  if[Ch == 42] (feed(0x00150e1f0e1500):) else() // *
+  if[Ch == 43] (feed(0x0004041f040400):) else() // +
+  if[Ch == 44] (feed(0x08040000000000):) else() // ,
+  if[Ch == 58] (feed(0x00040000040000):) else() // :
+  if[Ch == 59] (feed(0x08040000040000):) else() // ;
+  if[Ch == 60] (feed(0x02040810080402):) else() // <
+  if[Ch == 61] (feed(0x00001f001f0000):) else() // =
+  if[Ch == 62] (feed(0x08040201020408):) else() // >
+  if[Ch == 64] (feed(0x0e10171517110e):) else() // @
+  if[Ch == 92] (feed(0x01010204081010):) else() // \
+  if[Ch == 94] (feed(0x00000000110a04):) else() // ^
+  if[Ch == 96] (feed(0x00000000020408):) else() // `
+  if[Ch == 123] (feed(0x02040408040402):) else() // {
+  if[Ch == 124] (feed(0x04040404040404):) else() // |
+  if[Ch == 125] (feed(0x08040402040408):) else() // }
+  if[Ch == 126] (feed(0x00000215080000):) else() // ~
+  feed(0):
+ )
+
+ noticed brain Glyph[u8 Ch, usize X, usize Y, u32 Color, usize Scale] (
+  if[Scale == 0 or Scale > 32] (feed:) else()
+  u64 Rows = Function.call(Input.Text:Font:Bitmap [Ch]):
+  if[Rows == 0] (
+   Function.call(Storage.Text:Ascii:DrawGlyph [Ch, X, Y, Color, Scale]):
+   feed:
+  ) else()
+  usize Row = 0:
+  loop (
+   if[Row == 7] (loop.end:) else()
+   u8 Mask = u8(Rows):
+   usize Column = 0:
+   loop (
+    if[Column == 5] (loop.end:) else()
+    if[Kernel.bits.and(Mask, u8(16)) != 0] (
+     Kernel.graphics.rectangle(X + Column * Scale, Y + Row * Scale, Scale, Scale, Color):
+    ) else()
+    Mask = Kernel.bits.shiftLeft(Mask, 1):
+    Column = Column + 1:
+   )
+   Rows = Kernel.bits.shiftRight(Rows, 8):
+   Row = Row + 1:
+  )
+ )
+)

@@ -1,0 +1,106 @@
+zsharp = type.script
+
+// Host-side install image layout. All GPT integers, GUIDs and UTF-16 names
+// below use the byte order of the serialized disk, including the BIOS GUID.
+noticed room Table[] (
+ noticed u32 Crc32[usize Data, usize Size] export[zos_image_crc32] (
+  if[Data == 0 or Size > 0xffffffffffffffff - Data] (feed(0):) else()
+  u32 Crc = 0xffffffff:
+  usize I = 0:
+  loop (
+   if[I == Size] (loop.end:) else()
+   Crc = Kernel.bits.xor(Crc, u32(Kernel.ram.read8(Data + I))):
+   u32 Bit = 0:
+   loop (
+    if[Bit == 8] (loop.end:) else()
+    u32 Low = Kernel.bits.and(Crc, 1):
+    Crc = Kernel.bits.shiftRight(Crc, 1):
+    if[Low != 0] (Crc = Kernel.bits.xor(Crc, 0xedb88320):) else()
+    Bit = Bit + 1:
+   )
+   I = I + 1:
+  )
+  feed(Kernel.bits.xor(Crc, 0xffffffff)):
+ )
+
+ silent brain Entry[usize At, u64 TypeLow, u64 TypeHigh, u64 IdLow, u64 IdHigh, u32 First, u32 Last] (
+  Kernel.ram.write64(At, TypeLow):
+  Kernel.ram.write64(At + 8, TypeHigh):
+  Kernel.ram.write64(At + 16, IdLow):
+  Kernel.ram.write64(At + 24, IdHigh):
+  Kernel.ram.write64(At + 32, First):
+  Kernel.ram.write64(At + 40, Last):
+ )
+
+ // Expand up to eight packed ASCII characters into GPT's UTF-16LE name.
+ silent brain Name[usize At, u64 Ascii] (
+  loop (
+   if[Ascii == 0] (loop.end:) else()
+   Kernel.ram.write16(At, u16(Kernel.bits.and(Ascii, 255))):
+   At = At + 2:
+   Ascii = Kernel.bits.shiftRight(Ascii, 8):
+  )
+ )
+
+ silent brain Header[usize Disk, u32 Here, u32 Peer, u32 ArrayLba, u32 ArrayCrc] (
+  usize At = Disk + usize(Here) * 512:
+  Kernel.ram.write64(At, 0x5452415020494645): // EFI PART
+  Kernel.ram.write32(At + 8, 0x10000):
+  Kernel.ram.write32(At + 12, 92):
+  Kernel.ram.write32(At + 16, 0):
+  Kernel.ram.write64(At + 24, Here):
+  Kernel.ram.write64(At + 32, Peer):
+  Kernel.ram.write64(At + 40, 34):
+  Kernel.ram.write64(At + 48, 81920 - 34):
+  Kernel.ram.write64(At + 56, 0x4e34a09723f79519):
+  Kernel.ram.write64(At + 64, 0x4f56564bb23ed7bd):
+  Kernel.ram.write64(At + 72, ArrayLba):
+  Kernel.ram.write32(At + 80, 128):
+  Kernel.ram.write32(At + 84, 128):
+  Kernel.ram.write32(At + 88, ArrayCrc):
+  Kernel.ram.write32(At + 16, Function.call(Partitions:Table:Crc32 [At, 92])):
+ )
+
+ // The caller provides the zero-filled 40 MiB raw disk before files or boot
+ // code are installed. Only the protective MBR and two GPT copies are written.
+ noticed u32 Write[usize Disk, usize Bytes] export[zos_partition_tables] (
+  if[Disk == 0 or Bytes != 81920 * 512 or Disk > 0xffffffffffffffff - Bytes] (feed(0):) else()
+  Kernel.ram.write8(Disk + 448, 2):
+  Kernel.ram.write8(Disk + 450, 0xee):
+  Kernel.ram.write8(Disk + 451, 0xff):
+  Kernel.ram.write8(Disk + 452, 0xff):
+  Kernel.ram.write8(Disk + 453, 0xff):
+  Kernel.ram.write32(Disk + 454, 1):
+  Kernel.ram.write32(Disk + 458, 81919):
+  Kernel.ram.write16(Disk + 510, 0xaa55):
+
+  usize Entries = Disk + 2 * 512:
+  // BIOS boot
+  Function.call(Partitions:Table:Entry [Entries, 0x6e6f644921686148, 0x4946456465654e74,
+      0x5adbfd85ee32fd17, 0x9948ff4c3314f1a6, 2048, 4095]):
+  Function.call(Partitions:Table:Name [Entries + 56, 0x6f6f6220534f4942]):
+  Function.call(Partitions:Table:Name [Entries + 72, 0x74]):
+  // ZombieOS System
+  Function.call(Partitions:Table:Entry [Entries + 128, 0x11d2f81fc12a7328, 0x3bc93ec9a0004bba,
+      0x54efffeafbf5ff55, 0x93a02b42d8d49a86, 4096, 75775]):
+  Function.call(Partitions:Table:Name [Entries + 184, 0x534f6569626d6f5a]):
+  Function.call(Partitions:Table:Name [Entries + 200, 0x6d657473795320]):
+  // ZombieOS Data
+  Function.call(Partitions:Table:Entry [Entries + 256, 0x4bcc33cb90d15bb0, 0x9a7e7d1dae5f2699,
+      0x523ef36a7be4f5b1, 0xb3147aa12d317085, 75776, 81886]):
+  Function.call(Partitions:Table:Name [Entries + 312, 0x534f6569626d6f5a]):
+  Function.call(Partitions:Table:Name [Entries + 328, 0x6174614420]):
+
+  usize Backup = Disk + (81920 - 33) * 512:
+  usize I = 0:
+  loop (
+   if[I == 128 * 128] (loop.end:) else()
+   Kernel.ram.write64(Backup + I, Kernel.ram.read64(Entries + I)):
+   I = I + 8:
+  )
+  u32 ArrayCrc = Function.call(Partitions:Table:Crc32 [Entries, 128 * 128]):
+  Function.call(Partitions:Table:Header [Disk, 1, 81919, 2, ArrayCrc]):
+  Function.call(Partitions:Table:Header [Disk, 81919, 1, 81920 - 33, ArrayCrc]):
+  feed(1):
+ )
+)

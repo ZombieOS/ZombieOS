@@ -1,0 +1,90 @@
+zsharp = type.script
+
+// BR/EDR page scan permits a remembered headset to initiate its own ACL.
+// Only Poll submits HCI commands. The interrupt handler can queue four
+// requests in the existing radio page while a command is in progress.
+noticed room Pages[] (
+ usize Work = 0: u32 Head = 0: u32 Count = 0: u32 Cooldown = 0:
+ u32 Mode = 0: u32 Target = 0: status Changing = dead:
+ u32 Reject = 0: u64 Remote = 0: u64 Until = 0: u64 LastLocal = 0:
+ noticed brain Bind[usize Scratch] (
+  Work = Scratch: Head = 0: Count = 0: Cooldown = 0: Mode = 0: Target = 0:
+  Changing = dead: Reject = 0: Remote = 0: Until = 0: LastLocal = 0:
+ )
+ noticed status Listening[] (feed(Mode != 0 or Changing or Reject != 0 or Count != 0):)
+ noticed status Event[usize E,u32 Length,status Idle] (
+  if[Work == 0] (feed(dead):) else()
+  u8 Kind = Kernel.memory.read8(E):
+  if[Kind == 0x0e and Length == 6 and Kernel.memory.read16(E+3) == 0x0c1a and Changing] (
+   Changing = dead:
+   if[Kernel.memory.read8(E+5) == 0] (Mode = Target: Cooldown = 0:) else (Cooldown = 1800:)
+   feed(alive):
+  ) else if[Kind == 0x0f and Length == 6 and Reject != 0 and u32(Kernel.memory.read16(E+4)) == Reject] (
+   if[Kernel.memory.read8(E+2) != 0] (Remote = 0:) else()
+   Reject = 0: feed(alive):
+  ) else if[Kind == 3 and Length == 13 and Remote != 0 and Function.call(Drivers.Bonds:Store:Address [E+5]) == Remote] (
+   // A rejected incoming page can complete while an outgoing page to
+   // the same headset is pending. Its local rejection is not that page.
+   u8 Code = Kernel.memory.read8(E+2):
+   if[(Code >= 0x0d and Code <= 0x0f) or Code == 0x16] (Remote = 0: feed(alive):) else()
+  ) else if[Kind == 4 and Length == 12] (
+   u8 Link = Kernel.memory.read8(E+11):
+   if[Count < 4 and Link <= 2] (
+    usize R = Work+usize((Head+Count)%4)*16:
+    Kernel.memory.write32(R,Kernel.memory.read32(E+2)): Kernel.memory.write16(R+4,Kernel.memory.read16(E+6)):
+    Kernel.memory.write8(R+6,Link): Kernel.memory.write8(R+7,u8(Idle)):
+    Kernel.memory.write64(R+8,Function.call(Drivers.Bluetooth:Radio:Clock [])+3500000):
+    Count = Count+1:
+   ) else()
+   feed(alive):
+  ) else()
+  feed(dead):
+ )
+ noticed status Poll[usize PeerWork,status Idle] (
+  if[Work == 0] (feed(dead):) else()
+  u64 Now = Function.call(Drivers.Bluetooth:Radio:Clock []):
+  if[(Remote != 0 or Changing or Reject != 0) and Now != 0 and Now >= Until] (
+   if[Changing] (Changing = dead: Cooldown = 1800:) else()
+   Remote = 0: Reject = 0:
+  ) else()
+  if[Changing or Reject != 0] (feed(alive):) else()
+  u64 Local = Function.call(Drivers.BlueLink:Peer:Adapter []):
+  if[Count != 0] (
+   if[not Function.call(Drivers.Bluetooth:Radio:Writable [])] (feed(alive):) else()
+   usize R = Work+usize(Head)*16: Head = (Head+1)%4: Count = Count-1:
+   if[Now != 0 and Now >= Kernel.memory.read64(R+8)] (feed(alive):) else()
+   u64 Peer = Function.call(Drivers.Bonds:Store:Address [R]):
+   u32 B = Function.call(Drivers.Bonds:Store:Find [Local,Peer]):
+   u8 Reason = 0x0f: u32 Op = 0x040a:
+   if[Kernel.memory.read8(R+6) != 1] (Op = 0x042a: Reason = 0x0e:) else if[Function.call(Drivers.BlueLink:Peer:MayReconnect [B])] (
+    Reason = 0x0d:
+    if[Mode == 2 and Idle and Kernel.memory.read8(R+7) != 0] (
+     usize BondRow = Function.call(Drivers.Bonds:Store:Entry [B]):
+     u32 Index = Function.call(Drivers.Bluetooth:Radio:Remembered [BondRow]):
+     if[Index != 0xffffffff and Function.call(Drivers.BlueLink:Peer:Incoming [Index,BondRow,PeerWork])] (feed(alive):) else()
+    ) else()
+   ) else()
+   Kernel.memory.write8(R+6,Reason): Reject = Op: Until = Now+3500000:
+   // Only a rejection that collides with the outgoing page needs its
+   // completion filtered. Other requests cannot replace that identity.
+   if[Op == 0x040a and not Idle and Function.call(Drivers.BlueLink:Peer:State []) == 1] (
+    if[Function.call(Drivers.Bluetooth:Radio:Matches [Function.call(Drivers.BlueLink:Peer:Selected []),Peer])] (Remote = Peer:) else()
+   ) else()
+   if[not Function.call(Drivers.Bluetooth:Radio:Send [Op,R,7])] (Reject = 0: Remote = 0:) else()
+   feed(alive):
+  ) else()
+  if[not Idle or Local == 0] (feed(dead):) else()
+  if[LastLocal != Local] (Cooldown = 0: LastLocal = Local:) else()
+  if[Cooldown != 0] (Cooldown = Cooldown-1: feed(dead):) else()
+  u32 Desired = 0: u32 I = 0:
+  loop (if[I >= 6] (loop.end:) else()
+   if[Function.call(Drivers.BlueLink:Peer:MayReconnect [I])] (Desired = 2: loop.end:) else()
+   I = I+1:
+  )
+  if[Desired == Mode] (Cooldown = 30: feed(dead):) else()
+  if[not Function.call(Drivers.Bluetooth:Radio:Writable [])] (feed(dead):) else()
+  Kernel.memory.write8(Work+64,u8(Desired)): Changing = alive: Target = Desired: Until = Now+3500000:
+  if[not Function.call(Drivers.Bluetooth:Radio:Send [0x0c1a,Work+64,1])] (Changing = dead: Cooldown = 1800:) else()
+  feed(alive):
+ )
+)

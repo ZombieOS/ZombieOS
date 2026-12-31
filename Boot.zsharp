@@ -1,0 +1,57 @@
+zsharp = type.script
+
+noticed room Kernel[] (
+ // Each illumination follows a real initialization milestone, including on
+ // machines which complete them immediately. Fast boots finish the splash early.
+ silent brain Milestone[u8 Complete] (
+  usize W = Kernel.boot.framebufferWidth(): usize H = Kernel.boot.framebufferHeight():
+  if[W < 320 or H < 240] (feed:) else()
+  usize X = W / 2 - 32: usize Y = H / 2 + 93:
+  u8 Dot = 0:
+  loop (
+   if[Dot == 5] (loop.end:) else()
+   u32 Color = 0x34483e:
+   if[Dot < Complete] (Color = 0xa9fa69:) else if[Dot == Complete] (Color = 0x71997c:) else()
+   Kernel.graphics.circle(X + usize(Dot) * 16, Y, 3, Color):
+   Dot = Dot + 1:
+  )
+  Function.call(Compositor:Canvas:Present []):
+ )
+
+ silent brain Splash[] (
+  usize W = Kernel.boot.framebufferWidth(): usize H = Kernel.boot.framebufferHeight():
+  if[W < 320 or H < 240] (feed:) else()
+  Kernel.graphics.clear(0x0b1512):
+  usize X = W / 2 - 28: usize Y = H / 2 - 78:
+  // The Z mark matches the language's green accent.
+  Kernel.graphics.rectangle(X, Y, 56, 8, 0xa9fa69):
+  usize Row = 0:
+  loop (
+   if[Row == 38] (loop.end:) else()
+   Kernel.graphics.rectangle(X + 45 - Row, Y + 8 + Row, 11, 1, 0xbafa92):
+   Row = Row + 1:
+  )
+  Kernel.graphics.rectangle(X, Y + 46, 56, 8, 0xa9fa69):
+  Kernel.graphics.text(W / 2 - 76, H / 2 + 2, "ZombieOS", 0xf1f7f2, 32):
+  Function.call(Boot:Kernel:Milestone [0]):
+  Kernel.serial.write("ZOS_SPLASH_READY\n"):
+ )
+
+ noticed brain Start[] (
+  Kernel.serial.write("ZOMBIEOS_BOOT\n"):
+  Function.call(Boot:Kernel:Splash []):
+  Function.call(Memory:Dma:Start []):
+  Function.call(Memory:Dma:Check []):
+  Function.call(Boot:Kernel:Milestone [1]):
+  Function.call(Drivers.Pci:Bus:Scan []):
+  Function.call(Boot:Kernel:Milestone [2]):
+  Function.call(Drivers.Internal:Disk:Scan []):
+  Function.call(Boot:Kernel:Milestone [3]):
+  Function.call(Drivers.Xhci:Host:Start []):
+  Function.call(Boot:Kernel:Milestone [4]):
+  Function.call(Drivers.Usb:Devices:Scan []):
+  Function.call(Boot:Kernel:Milestone [5]):
+  Kernel.serial.write("ZOS_SPLASH_COMPLETE\n"):
+  Function.call(Main:Kernel:Start []):
+ )
+)

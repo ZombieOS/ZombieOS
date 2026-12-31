@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Preserve the compiler's xorriso calling convention and quoted tool overrides.
+set -euo pipefail
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+source "$dir/../native/tool-command.sh"
+if [[ ${1:-} == --zos-iso-compiler ]]; then
+    case "${2:-}" in
+        cc) split_command "${CC:-cc}" ;;
+        cxx) split_command "${CXX:-c++}" ;;
+        *) exit 2 ;;
+    esac
+    exec "${TOOL_COMMAND[@]}" "${@:3}"
+fi
+split_command "${ZOS_XORRISO:-xorriso}"
+backend=("${TOOL_COMMAND[@]}")
+if [[ ${1:-} != -as || ${2:-} != mkisofs ]]; then
+    exec "${backend[@]}" "$@"
+fi
+
+stage= previous=
+for arg in "$@"; do
+    if [[ $arg == -o ]]; then stage=$previous; break; fi
+    previous=$arg
+done
+if [[ -z $stage ]]; then echo 'ZombieOS: expected a staged ISO before -o' >&2; exit 2; fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/zombieos-iso.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+zsharp=${ZOS_ZSHARP:-${ZSHARP:-zsharp}}
+# Locate the SDK memory helpers used by host-side Z# disk encoders.
+compiler=$(realpath -- "$(type -P -- "$zsharp")")
+sdk_root=$(dirname -- "$compiler")
+headers=
+for candidate in "${ZOS_KERNEL_HEADERS:-}" "$sdk_root/interop/kernel" "$sdk_root/kernel" "$dir/../../Z#/native/kernel"; do
+    if [[ -n $candidate && -f $candidate/zsharp_kernel_memory.h ]]; then headers=$candidate; break; fi
+done
+if [[ -z $headers ]]; then echo 'Set ZOS_KERNEL_HEADERS to the Gen 2 kernel SDK directory.' >&2; exit 1; fi
+"$zsharp" run "$dir/Packages/Iso.zsharp" -- "$dir" "$stage" "$tmp" \
+    "${ZOS_ZIG:-zig}" "${ZOS_STRIP:-strip}" "${ZIG_GLOBAL_CACHE_DIR:-$tmp/zig-cache}" "${ZOS_LIVE_PACKAGE:-}" "$zsharp" "$headers"
+"${backend[@]}" "$@"

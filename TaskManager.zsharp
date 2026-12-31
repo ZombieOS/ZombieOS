@@ -1,0 +1,226 @@
+zsharp = type.script
+
+noticed room Monitor[] (
+ u8 First:
+ u8 Rows:
+ usize PrevUsed:
+ usize PrevDma:
+ usize PrevPages:
+ usize PrevBall:
+ u32 PrevMask:
+ u8 PrevFirst = 255:
+ usize PagerX:
+ usize PagerY:
+ status Pager:
+ u32 Paper = 0x192921:
+ u32 Ink = 0xf1f7f4:
+ u32 Muted = 0xb5c8bf:
+ u32 Rule = 0x3f5147:
+ u32 Accent = 0xa9fa69:
+
+ silent u32 OpenMask[] (
+  u32 Mask = 0: u32 Bit = 1: u8 Id = 1:
+  loop (
+   if[Id > 14] (loop.end:) else()
+   if[Function.call(Windows:Stack:Alive [Id])] (Mask = Mask + Bit:) else()
+   Bit = Bit * 2: Id = Id + 1:
+  )
+  feed(Mask):
+ )
+
+ noticed status Changed[] (
+  feed(PrevUsed != Function.call(Memory:Ram:Bytes [1]) or
+       PrevDma != Function.call(Memory:Ram:Bytes [5]) or
+       PrevPages != Function.call(Memory:Ram:Bytes [7]) or
+       PrevBall != Function.call(Memory:Ram:Bytes [9]) or
+       PrevMask != Function.call(TaskManager:Monitor:OpenMask []) or First != PrevFirst):
+ )
+
+ // The row order is stable when a window is focused, moved or minimized.
+ noticed status Scroll[status Down] (
+  if[Down and First + Rows < Function.call(Windows:Stack:Total [])] (First = First + 1: feed(alive):) else()
+  if[not Down and First > 0] (First = First - 1: feed(alive):) else()
+  feed(dead):
+ )
+
+ noticed status Click[usize X, usize Y] (
+  if[not Pager or X < PagerX or X >= PagerX + 92 or Y < PagerY or Y >= PagerY + 22] (feed(dead):) else()
+  if[X < PagerX + 44] (feed(Function.call(TaskManager:Monitor:Scroll [dead])):) else()
+  if[X >= PagerX + 48] (feed(Function.call(TaskManager:Monitor:Scroll [alive])):) else()
+  feed(dead):
+ )
+
+ // Proportional digits return their actual advance, including on small screens.
+ silent usize Digits[usize X, usize Y, usize Bytes, u32 Size, u32 Color, usize Right] (
+  usize Divisor = 1:
+  loop (
+   if[Divisor > Bytes / 10] (loop.end:) else()
+   Divisor = Divisor * 10:
+  )
+  loop (
+   u8 Ch = u8(Bytes / Divisor % 10) + 48:
+   X = X + usize(Function.call(Font:Ui:Glyph [Ch,X,Y,Color,Size,Right])):
+   if[Divisor == 1] (loop.end:) else()
+   Divisor = Divisor / 10:
+  )
+  feed(X):
+ )
+
+ silent brain MiB[usize X, usize Y, usize Bytes, u32 Size, usize Right] (
+  // Round measurements uniformly. A sub-tenth allocation stays visibly nonzero.
+  usize Whole = Bytes / 1048576:
+  usize Tenth = ((Bytes % 1048576) * 10 + 524288) / 1048576:
+  if[Tenth == 10] (Whole = Whole + 1: Tenth = 0:) else()
+  if[Bytes > 0 and Bytes < 104858] (
+   X = X + usize(Function.call(Font:Ui:Glyph [60,X,Y,Ink,Size,Right])):
+   Tenth = 1:
+  ) else()
+  usize Tail = Function.call(TaskManager:Monitor:Digits [X,Y,Whole,Size,Ink,Right]):
+  Tail = Tail + usize(Function.call(Font:Ui:Glyph [46,Tail,Y,Ink,Size,Right])):
+  usize End = Function.call(TaskManager:Monitor:Digits [Tail,Y,Tenth,Size,Ink,Right]):
+ )
+
+ silent brain Summary[usize X, usize Y, usize Width] (
+  usize Total = Function.call(Memory:Ram:Bytes [0]):
+  usize Used = Function.call(Memory:Ram:Bytes [1]):
+  usize Column = Width / 3:
+  Kernel.graphics.text(X,Y,"In use (MiB)",Muted,13):
+  Kernel.graphics.text(X + Column,Y,"Available (MiB)",Muted,13):
+  Kernel.graphics.text(X + Column * 2,Y,"OS RAM (MiB)",Muted,13):
+  Function.call(TaskManager:Monitor:MiB [X,Y + 19,Used,27,X + Column - 10]):
+  Function.call(TaskManager:Monitor:MiB [X + Column,Y + 19,Function.call(Memory:Ram:Bytes [2]),27,X + Column * 2 - 10]):
+  Function.call(TaskManager:Monitor:MiB [X + Column * 2,Y + 19,Total,27,X + Width]):
+  Kernel.graphics.rectangle(X,Y + 56,Width,5,Rule):
+  if[Total > 0] (
+   // Scale the physical byte values down together before multiplying by width.
+   usize Whole = Total / 1024 + 1:
+   usize Filled = (Used / 1024) * Width / Whole:
+   if[Used == Total] (Filled = Width:) else()
+   Kernel.graphics.rectangle(X,Y + 56,Filled,5,Accent):
+  ) else()
+ )
+
+ silent brain Breakdown[usize X, usize Y, usize Width, usize FreeHeight] (
+  Kernel.graphics.text(X,Y,"System breakdown",Ink,17):
+  usize Values = X + Width - 65:
+  Kernel.graphics.text(Values,Y + 3,"MiB",Muted,12):
+  Kernel.graphics.rectangle(X,Y + 24,Width,1,Rule):
+  usize Row = Y + 34:
+  Kernel.graphics.text(X,Row,"Kernel and modules",Muted,14):
+  Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [3]),14,X + Width]):
+  Row = Row + 22:
+  Kernel.graphics.text(X,Row,"Held at boot",Muted,14):
+  Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [4]),14,X + Width]):
+  Row = Row + 22:
+  Kernel.graphics.text(X,Row,"DMA arena in use",Muted,14):
+  Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [5]),14,X + Width]):
+  Row = Row + 22:
+  Kernel.graphics.text(X,Row,"Page allocations",Muted,14):
+  Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [7]),14,X + Width]):
+  if[FreeHeight >= 182] (
+   Row = Row + 28:
+   Kernel.graphics.text(X,Row,"Included in page allocations",Muted,12):
+   Row = Row + 19:
+   Kernel.graphics.text(X,Row,"Desktop surface",Muted,13):
+   Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [8]),13,X + Width]):
+   Row = Row + 20:
+   Kernel.graphics.text(X,Row,"Ball Drop surface",Muted,13):
+   Function.call(TaskManager:Monitor:MiB [Values,Row,Function.call(Memory:Ram:Bytes [9]),13,X + Width]):
+  ) else()
+  if[FreeHeight >= 275] (
+   Row = Y + 205:
+   Kernel.graphics.rectangle(X,Row,Width,1,Rule):
+   Kernel.graphics.text(X,Row + 12,"DMA arena capacity",Muted,13):
+   Function.call(TaskManager:Monitor:MiB [Values,Row + 12,Function.call(Memory:Ram:Bytes [6]),13,X + Width]):
+   Kernel.graphics.text(X,Row + 33,"Unused capacity counts as available.",Muted,12):
+  ) else()
+ )
+
+ silent brain ProgramRow[u8 Id,usize X,usize Y,usize Right,status Trace] (
+  usize ValueX = Right - 87:
+  if[Id == 1] (Kernel.graphics.text(X,Y,"Ball Drop",Ink,14):) else if[Id == 2] (
+   Kernel.graphics.text(X,Y,"SettingsOS",Ink,14):
+  ) else if[Id == 3] (Kernel.graphics.text(X,Y,"FileOS",Ink,14):) else if[Id == 12] (
+   Kernel.graphics.text(X,Y,"Task Manager",Ink,14):
+  ) else if[Id == 14] (Kernel.graphics.text(X,Y,"CameraOS",Ink,14):) else (Function.call(Apps:Runtime:DrawName [Id - 4,X,Y,ValueX - 8]):)
+  if[Trace] (Kernel.serial.write("ZOS_TASK_ROW id="): Kernel.serial.number(u64(Id)):) else()
+  if[Id == 2 or Id == 3 or Id >= 12] (
+   Kernel.graphics.text(ValueX,Y,"Shared kernel",Muted,13):
+   if[Trace] (Kernel.serial.write(" shared\n"):) else()
+  ) else (
+   usize Bytes = 0:
+   if[Id == 1] (Bytes = Function.call(Memory:Ram:Bytes [9]):) else (Bytes = usize(Function.call(Apps:Runtime:OwnedBytes [Id - 4])):)
+   Kernel.graphics.number(ValueX,Y,u64(Bytes / 1024),Ink,14):
+   if[Trace] (Kernel.serial.write(" bytes="): Kernel.serial.number(u64(Bytes)): Kernel.serial.write("\n"):) else()
+  )
+ )
+
+ silent brain Programs[usize X,usize Y,usize Width,usize FreeHeight,status Trace] (
+  Kernel.graphics.text(X,Y,"Open apps",Ink,17):
+  Kernel.graphics.text(X + Width - 87,Y + 3,"Private (KiB)",Muted,12):
+  Kernel.graphics.rectangle(X,Y + 24,Width,1,Rule):
+  usize Available = FreeHeight - 34:
+  u8 Total = Function.call(Windows:Stack:Total []):
+  Pager = usize(Total) > Available / 25:
+  if[Pager] (Available = Available - 28:) else()
+  usize Visible = Available / 25:
+  if[Visible > 14] (Visible = 14:) else()
+  Rows = u8(Visible):
+  if[First + Rows > Total] (
+   First = 0: if[Total > Rows] (First = Total - Rows:) else()
+  ) else()
+  u8 Id = 1: u8 Index = 0:
+  loop (
+   if[Id > 14 or Index >= First + Rows] (loop.end:) else()
+   if[Function.call(Windows:Stack:Alive [Id])] (
+    if[Index >= First] (Function.call(TaskManager:Monitor:ProgramRow [Id,X,Y + 33 + usize(Index - First) * 25,X + Width,Trace]):) else()
+    Index = Index + 1:
+   ) else()
+   Id = Id + 1:
+  )
+  if[Pager] (
+   PagerX = X + Width - 92: PagerY = Y + FreeHeight - 22:
+   u32 PrevColor = Rule: u32 NextColor = Rule:
+   if[First > 0] (PrevColor = Ink:) else()
+   if[First + Rows < Total] (NextColor = Ink:) else()
+   Function.call(Taskbar:Chrome:Round [PagerX,PagerY,44,22,0x304639]):
+   Function.call(Taskbar:Chrome:Round [PagerX + 48,PagerY,44,22,0x304639]):
+   Kernel.graphics.text(PagerX + 7,PagerY + 4,"Prev",PrevColor,12):
+   Kernel.graphics.text(PagerX + 55,PagerY + 4,"Next",NextColor,12):
+  ) else()
+ )
+
+ silent brain TraceMemory[] (
+  Kernel.serial.write("ZOS_TASK_MEMORY total="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [0]))):
+  Kernel.serial.write(" used="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [1]))):
+  Kernel.serial.write(" available="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [2]))):
+  Kernel.serial.write(" kernel="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [3]))):
+  Kernel.serial.write(" boot="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [4]))):
+  Kernel.serial.write(" dma="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [5]))):
+  Kernel.serial.write(" pages="): Kernel.serial.number(u64(Function.call(Memory:Ram:Bytes [7]))):
+  Kernel.serial.write("\n"):
+ )
+
+ noticed brain Draw[usize Left,usize Top,usize W,usize H] (
+  if[W < 500 or H < 260] (feed:) else()
+  Kernel.graphics.rectangle(Left + 1,Top + 38,W - 2,H - 39,Paper):
+  usize X = Left + 20: usize Y = Top + 52: usize Width = W - 40:
+  Function.call(TaskManager:Monitor:Summary [X,Y,Width]):
+  usize Split = Width * 45 / 100: usize Section = Y + 81:
+  usize FreeHeight = Top + H - 18 - Section:
+  Kernel.graphics.rectangle(X + Split - 1,Section,1,FreeHeight,Rule):
+  Function.call(TaskManager:Monitor:Breakdown [X,Section,Split - 16,FreeHeight]):
+  status Trace = Function.call(TaskManager:Monitor:Changed []):
+  if[Trace] (Function.call(TaskManager:Monitor:TraceMemory []):) else()
+  Function.call(TaskManager:Monitor:Programs [X + Split + 15,Section,Width - Split - 15,FreeHeight,Trace]):
+  if[FreeHeight > 250] (
+   Kernel.graphics.text(X,Top + H - 27,"OS RAM excludes firmware and device mappings.",Muted,12):
+  ) else()
+  PrevMask = Function.call(TaskManager:Monitor:OpenMask []):
+  PrevUsed = Function.call(Memory:Ram:Bytes [1]):
+  PrevDma = Function.call(Memory:Ram:Bytes [5]):
+  PrevPages = Function.call(Memory:Ram:Bytes [7]):
+  PrevBall = Function.call(Memory:Ram:Bytes [9]):
+  PrevFirst = First:
+ )
+)

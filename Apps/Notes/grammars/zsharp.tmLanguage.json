@@ -1,0 +1,53 @@
+{
+  "name": "zsharp",
+  "scopeName": "source.zsharp",
+  "fileTypes": [
+    "zsharp",
+    "zkern"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line",
+      "match": "//.*$"
+    },
+    {
+      "name": "comment.block",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.zsharp",
+      "match": "\\b(?:zsharp|type|script|settings|scene|object|window|noticed|silent|horde|room|Window|Startup|brain|number|text|status|design|button|image|textInput|if|else|loop|feed|import|new|destroy|continue|alive|dead|usize|u8|u16|u32|u64|i8|i16|i32|i64|Kernel|Function|var|varf|fcn|fcnloop|ntl)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][a-fA-F0-9_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()"
+    }
+  ]
+}

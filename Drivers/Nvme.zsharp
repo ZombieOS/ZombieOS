@@ -1,0 +1,276 @@
+zsharp = type.script
+
+// Polling PCIe NVMe bootstrap for local 512-byte NVM namespaces. Each
+// controller has an admin pair and one I/O pair, with one request in flight.
+// No format, namespace management or vendor commands are used.
+noticed room Disk[] (
+ usize Controllers = 0:
+ usize Units = 0:
+ u32 Candidates = 0:
+ u32 Disks = 0:
+ status Started = dead:
+
+ silent usize MapRegisters[u32 Config, out[usize] Reserved] import[zos_map_nvme]:
+ silent usize Allocate[usize Size] (feed(Function.call(Memory:Dma:Allocate [Size,4096])):)
+ silent usize V[usize P] (feed(Function.call(Memory:Dma:Virtual [P])):)
+ silent brain Clear[usize Buffer, usize Bytes] (
+  usize I = 0:
+  loop (
+   if[I >= Bytes] (loop.end:) else()
+   Kernel.memory.write64(Buffer + I,0):
+   I = I + 8:
+  )
+ )
+ noticed brain Observe[u32 Config] (
+  if[Started or Candidates >= 4] (feed:) else()
+  if[Controllers == 0] (
+   usize P = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+   Controllers = Function.call(Drivers.Nvme:Disk:V [P]):
+  ) else()
+  if[Controllers == 0] (feed:) else()
+  Kernel.memory.write32(Controllers + usize(Candidates) * 256,Config):
+  Candidates = Candidates + 1:
+ )
+ // Controller layout: configuration address, enable flag, BAR, doorbell
+ // stride, queue depth and timeout; queue records at +64/+96. Unit records
+ // keep controller pointer, namespace ID, writable flag and sector count.
+ silent status WaitReady[usize C,status Want] (
+  usize Bar = usize(Kernel.memory.read64(C + 8)):
+  u32 N = 0:
+  loop (
+   u32 S = Kernel.memory.read32(Bar + 28):
+   if[S == 0xffffffff or Kernel.bits.and(S,2) != 0] (feed(dead):) else()
+   if[(Kernel.bits.and(S,1) != 0) == Want] (feed(alive):) else()
+   if[N >= Kernel.memory.read32(C + 28)] (feed(dead):) else()
+   Kernel.time.sleepMs(1):
+   N = N + 1:
+  )
+  feed(dead):
+ )
+ silent status Queue[usize Q] (
+  usize S = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  usize C = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  if[S == 0 or C == 0] (feed(dead):) else()
+  Kernel.memory.write64(Q,S):
+  Kernel.memory.write64(Q + 8,C):
+  Kernel.memory.write32(Q + 24,1):
+  feed(alive):
+ )
+ silent status Submit[usize C,u32 Qid,u32 Opcode,u32 NS,usize P1,usize P2,u32 D10,u32 D11,u32 D12] (
+  if[Kernel.memory.read32(C + 4) == 0] (feed(dead):) else()
+  usize Q = C + 64 + usize(Qid) * 32:
+  u32 Depth = Kernel.memory.read32(C + 20):
+  u32 Tail = Kernel.memory.read32(Q + 16):
+  u32 Head = Kernel.memory.read32(Q + 20):
+  u32 Phase = Kernel.memory.read32(Q + 24):
+  u16 Tag = u16(Kernel.memory.read32(Q + 28) + 1):
+  usize S = Function.call(Drivers.Nvme:Disk:V [usize(Kernel.memory.read64(Q))]) + usize(Tail) * 64:
+  usize E = Function.call(Drivers.Nvme:Disk:V [usize(Kernel.memory.read64(Q + 8))]) + usize(Head) * 16:
+  Function.call(Drivers.Nvme:Disk:Clear [S,64]):
+  Kernel.memory.write32(S,Opcode + u32(Tag) * 65536):
+  Kernel.memory.write32(S + 4,NS):
+  Kernel.memory.write64(S + 24,P1):
+  Kernel.memory.write64(S + 32,P2):
+  Kernel.memory.write32(S + 40,D10):
+  Kernel.memory.write32(S + 44,D11):
+  Kernel.memory.write32(S + 48,D12):
+  Tail = (Tail + 1) % Depth:
+  Kernel.memory.write32(Q + 16,Tail):
+  Kernel.memory.write32(Q + 28,Tag):
+  usize Bar = usize(Kernel.memory.read64(C + 8)):
+  usize Stride = Kernel.memory.read32(C + 16):
+  usize Bell = Bar + 4096 + usize(Qid * 2) * Stride:
+  Kernel.memory.write32(Bell,Tail):
+  u32 Spin = 0:
+  u32 Wait = 0:
+  loop (
+   u32 Result = Kernel.memory.read16(E + 14):
+   if[Result % 2 == Phase] (
+    if[Kernel.memory.read16(E + 12) != Tag or Kernel.memory.read16(E + 10) != Qid] (loop.end:) else()
+    Head = Head + 1:
+    if[Head == Depth] (Head = 0: Kernel.memory.write32(Q + 24,1 - Phase):) else()
+    Kernel.memory.write32(Q + 20,Head):
+    Kernel.memory.write32(Bell + Stride,Head):
+    feed(Kernel.bits.and(Result,0x0ffe) == 0):
+   ) else()
+   if[Spin < 128] (Kernel.cpu.pause(): Spin = Spin + 1:) else (
+    if[Wait >= 5000 or Kernel.bits.and(Kernel.memory.read32(Bar + 28),2) != 0] (loop.end:) else()
+    Kernel.time.sleepMs(1): Wait = Wait + 1:
+   )
+  )
+  // Revoke bus mastering before returning control of any DMA buffer on a
+  // broken completion. A faulted controller stays offline until the reboot.
+  status Disabled = Function.call(Platform:Machine:BusMaster [Kernel.memory.read32(C),dead]):
+  Kernel.memory.write32(C + 4,0):
+  Kernel.serial.write("ZOS_NVME_OFFLINE\n"):
+  feed(dead):
+ )
+ silent brain IdentifyUnit[usize C,u32 Nsid,usize Scratch] (
+  if[Disks >= 32] (feed:) else()
+  if[not Function.call(Drivers.Nvme:Disk:Submit [C,0,6,Nsid,Scratch,0,0,0,0])] (feed:) else()
+  usize V = Function.call(Drivers.Nvme:Disk:V [Scratch]):
+  u64 Size = Kernel.memory.read64(V):
+  u8 Format = Kernel.memory.read8(V + 26):
+  if[Size == 0 or Kernel.memory.read64(V + 8) == 0 or Format >= 16 or Kernel.memory.read8(V + 29) % 8 != 0] (feed:) else()
+  usize F = V + 128 + usize(Format) * 4:
+  if[Kernel.memory.read16(F) != 0 or Kernel.memory.read8(F + 2) != 9] (feed:) else()
+  usize U = Units + usize(Disks) * 32:
+  Kernel.memory.write64(U,C):
+  Kernel.memory.write32(U + 8,Nsid):
+  if[Kernel.bits.and(Kernel.memory.read8(V + 99),1) == 0] (Kernel.memory.write32(U + 12,1):) else()
+  Kernel.memory.write64(U + 16,Size):
+  Disks = Disks + 1:
+  Kernel.serial.write("ZOS_NVME_DISK ns="): Kernel.serial.number(Nsid):
+  Kernel.serial.write(" sectors="): Kernel.serial.number(Size): Kernel.serial.write("\n"):
+ )
+ silent brain Open[usize C] (
+  usize Bar = Function.call(Drivers.Nvme:Disk:MapRegisters [Kernel.memory.read32(C),0]):
+  if[Bar == 0] (feed:) else()
+  u64 Cap = Kernel.memory.read64(Bar):
+  u32 Version = Kernel.memory.read32(Bar + 8):
+  if[Version < 0x10000 or Cap == 0 or Cap == 0xffffffffffffffff] (feed:) else()
+  if[Kernel.bits.and(Kernel.bits.shiftRight(Cap,37),1) == 0 or Kernel.bits.and(Kernel.bits.shiftRight(Cap,48),15) != 0] (feed:) else()
+  u32 Shift = u32(Kernel.bits.and(Kernel.bits.shiftRight(Cap,32),15)):
+  if[Shift > 8] (feed:) else()
+  u32 Depth = u32(Kernel.bits.and(Cap,65535)) + 1:
+  if[Depth < 2] (feed:) else()
+  if[Depth > 16] (Depth = 16:) else()
+  Kernel.memory.write64(C + 8,Bar):
+  Kernel.memory.write32(C + 16,Kernel.bits.shiftLeft(u32(4),usize(Shift))):
+  Kernel.memory.write32(C + 20,Depth):
+  Kernel.memory.write32(C + 28,(u32(u8(Kernel.bits.shiftRight(Cap,24))) + 1) * 500):
+  if[not Function.call(Drivers.Nvme:Disk:Queue [C + 64]) or not Function.call(Drivers.Nvme:Disk:Queue [C + 96])] (feed:) else()
+  usize Id = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  usize List = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  usize Scratch = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  usize Prps = Function.call(Drivers.Nvme:Disk:Allocate [4096]):
+  if[Id == 0 or List == 0 or Scratch == 0 or Prps == 0] (feed:) else()
+  Kernel.memory.write32(Bar + 20,0):
+  if[not Function.call(Drivers.Nvme:Disk:WaitReady [C,dead])] (feed:) else()
+  Kernel.memory.write32(Bar + 12,0xffffffff):
+  Kernel.memory.write32(Bar + 36,(Depth - 1) * 65537):
+  Kernel.memory.write64(Bar + 40,Kernel.memory.read64(C + 64)):
+  Kernel.memory.write64(Bar + 48,Kernel.memory.read64(C + 72)):
+  // Start DMA only after the controller is stopped and its queues are ours.
+  if[not Function.call(Platform:Machine:BusMaster [Kernel.memory.read32(C),alive])] (feed:) else()
+  Kernel.memory.write32(Bar + 20,0x460001):
+  if[not Function.call(Drivers.Nvme:Disk:WaitReady [C,alive])] (feed:) else()
+  Kernel.memory.write32(C + 4,1):
+  if[not Function.call(Drivers.Nvme:Disk:Submit [C,0,6,0,Id,0,1,0,0])] (feed:) else()
+  usize Identify = Function.call(Drivers.Nvme:Disk:V [Id]):
+  Kernel.memory.write64(C + 32,Identify):
+  Kernel.memory.write64(C + 40,Prps):
+  u32 Mdts = Kernel.memory.read8(Identify + 77):
+  u32 Max = 256:
+  if[Mdts > 0 and Mdts < 5] (Max = Kernel.bits.shiftLeft(u32(8),usize(Mdts)):) else()
+  Kernel.memory.write32(C + 24,Max):
+  u32 SizeAndId = (Depth - 1) * 65536 + 1:
+  if[not Function.call(Drivers.Nvme:Disk:Submit [C,0,5,0,usize(Kernel.memory.read64(C + 104)),0,SizeAndId,1,0])] (feed:) else()
+  if[not Function.call(Drivers.Nvme:Disk:Submit [C,0,1,0,usize(Kernel.memory.read64(C + 96)),0,SizeAndId,65537,0])] (feed:) else()
+  if[not Function.call(Drivers.Nvme:Disk:Submit [C,0,6,0,List,0,2,0,0])] (
+   if[Kernel.memory.read32(Identify + 516) == 1] (Function.call(Drivers.Nvme:Disk:IdentifyUnit [C,1,Scratch]):) else()
+   feed:
+  ) else()
+  usize Names = Function.call(Drivers.Nvme:Disk:V [List]):
+  u32 I = 0:
+  loop (
+   if[I >= 32] (loop.end:) else()
+   u32 IdNumber = Kernel.memory.read32(Names + usize(I) * 4):
+   if[IdNumber == 0] (loop.end:) else()
+   Function.call(Drivers.Nvme:Disk:IdentifyUnit [C,IdNumber,Scratch]):
+   I = I + 1:
+  )
+ )
+ noticed brain Scan[] (
+  if[Started] (feed:) else()
+  Started = alive:
+  if[Candidates == 0] (feed:) else()
+  Units = Function.call(Drivers.Nvme:Disk:V [Function.call(Drivers.Nvme:Disk:Allocate [4096])]):
+  if[Units == 0] (feed:) else()
+  u32 I = 0:
+  loop (
+   if[I >= Candidates] (loop.end:) else()
+   Function.call(Drivers.Nvme:Disk:Open [Controllers + usize(I) * 256]):
+   I = I + 1:
+  )
+ )
+ noticed u32 Count[] (feed(Disks):)
+ silent usize Unit[u32 Index] (
+  if[Index >= Disks] (feed(0):) else()
+  feed(Units + usize(Index) * 32):
+ )
+ noticed u32 Address[u32 Index] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0] (feed(0):) else()
+  feed(Kernel.memory.read32(usize(Kernel.memory.read64(U)))):
+ )
+ noticed u32 NamespaceId[u32 Index] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0] (feed(0):) else()
+  feed(Kernel.memory.read32(U + 8)):
+ )
+ noticed u64 Capacity[u32 Index] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0] (feed(0):) else()
+  feed(Kernel.memory.read64(U + 16)):
+ )
+ noticed status Writable[u32 Index] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0] (feed(dead):) else()
+  feed(Kernel.memory.read32(usize(Kernel.memory.read64(U)) + 4) != 0 and Kernel.memory.read32(U + 12) != 0):
+ )
+ silent u8 Label[u32 Index,u32 Byte,usize Offset,u32 Length] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0 or Byte >= Length] (feed(0):) else()
+  usize C = usize(Kernel.memory.read64(U)):
+  usize Id = usize(Kernel.memory.read64(C + 32)):
+  u8 Ch = Kernel.memory.read8(Id + Offset + usize(Byte)):
+  if[Ch < 32 or Ch > 126] (feed(0):) else()
+  feed(Ch):
+ )
+ noticed u8 ModelByte[u32 Index,u32 Byte] (feed(Function.call(Drivers.Nvme:Disk:Label [Index,Byte,24,40])):)
+ noticed u8 SerialByte[u32 Index,u32 Byte] (feed(Function.call(Drivers.Nvme:Disk:Label [Index,Byte,4,20])):)
+ silent status Transfer[u32 Index,u64 Lba,usize DataPhys,u32 Sectors,status Write] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0 or Sectors == 0 or DataPhys % 4 != 0] (feed(dead):) else()
+  usize C = usize(Kernel.memory.read64(U)):
+  if[Kernel.memory.read32(C + 4) == 0 or (Write and Kernel.memory.read32(U + 12) == 0)] (feed(dead):) else()
+  u64 Total = Kernel.memory.read64(U + 16):
+  if[Lba >= Total or u64(Sectors) > Total - Lba] (feed(dead):) else()
+  usize Bytes = usize(Sectors) * 512:
+  if[DataPhys > Kernel.bits.not(usize(0)) - Bytes] (feed(dead):) else()
+  if[Function.call(Drivers.Nvme:Disk:V [DataPhys]) == 0 or Function.call(Drivers.Nvme:Disk:V [DataPhys + Bytes - 1]) == 0] (feed(dead):) else()
+  u32 Opcode = 2:
+  if[Write] (Opcode = 1:) else()
+  usize List = usize(Kernel.memory.read64(C + 40)):
+  usize Table = Function.call(Drivers.Nvme:Disk:V [List]):
+  loop (
+   if[Sectors == 0] (loop.end:) else()
+   u32 N = Kernel.memory.read32(C + 24):
+   if[N > Sectors] (N = Sectors:) else()
+   usize End = DataPhys + usize(N) * 512:
+   usize Page = Kernel.bits.and(DataPhys,Kernel.bits.not(usize(4095))) + 4096:
+   usize P2 = 0:
+   if[End > Page] (
+    if[End - Page <= 4096] (P2 = Page:) else (
+     P2 = List:
+     usize I = 0:
+     loop (
+      if[Page >= End] (loop.end:) else()
+      Kernel.memory.write64(Table + I * 8,Page): Page = Page + 4096: I = I + 1:
+     )
+    )
+   ) else()
+   if[not Function.call(Drivers.Nvme:Disk:Submit [C,1,Opcode,Kernel.memory.read32(U + 8),DataPhys,P2,u32(Lba),u32(Kernel.bits.shiftRight(Lba,32)),N - 1])] (feed(dead):) else()
+   DataPhys = End: Lba = Lba + N: Sectors = Sectors - N:
+  )
+  feed(alive):
+ )
+ noticed status ReadMany[u32 Index,u64 Lba,usize DataPhys,u32 Sectors] (feed(Function.call(Drivers.Nvme:Disk:Transfer [Index,Lba,DataPhys,Sectors,dead])):)
+ noticed status WriteMany[u32 Index,u64 Lba,usize DataPhys,u32 Sectors] (feed(Function.call(Drivers.Nvme:Disk:Transfer [Index,Lba,DataPhys,Sectors,alive])):)
+ noticed status Flush[u32 Index] (
+  usize U = Function.call(Drivers.Nvme:Disk:Unit [Index]):
+  if[U == 0] (feed(dead):) else()
+  feed(Function.call(Drivers.Nvme:Disk:Submit [usize(Kernel.memory.read64(U)),1,0,Kernel.memory.read32(U + 8),0,0,0,0,0])):
+ )
+)

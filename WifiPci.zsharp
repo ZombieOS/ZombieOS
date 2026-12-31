@@ -1,0 +1,68 @@
+zsharp = type.script
+
+// These PCI chips share an OTP format. Their firmware, radio setup and
+// station transports differ from the RTL8821CE and RTL8851BE drivers.
+noticed room Factory[] (
+ u32 LastConfig = 0: u32 LastId = 0: u32 Result = 0:
+ u32 Light = 0xedf8e9: u32 Muted = 0xa2b7a6:
+ silent u32 Snapshot[u32 Config,u32 Field] import[zos_rtl88_factory]:
+ noticed status Selected[] (
+  feed(Function.call(Drivers.Pci:Bus:FactoryRadioAddress []) != 0 and Function.call(Drivers.Wireless:Radio:Stage []) == 0 and not Function.call(Drivers.UsbNet:Tether:Wireless []) and not Function.call(Drivers.UsbWifi:Adapter:Present [])):
+ )
+ noticed brain Connection[usize X,usize Y] (
+  u32 Id = Function.call(Drivers.Pci:Bus:FactoryRadioId []):
+  if[Id == 0xb82210ec] (Kernel.graphics.text(X,Y,"Realtek RTL8822BE",Light,15):) else if[Id == 0xd72310ec] (
+   Kernel.graphics.text(X,Y,"Realtek RTL8723DE",Light,15):
+  ) else (Kernel.graphics.text(X,Y,"Realtek RTL8822CE",Light,15):)
+  Kernel.graphics.text(X,Y + 19,"Factory information available / Wi-Fi driver incomplete",Muted,13):
+ )
+ noticed brain Read[] (
+  LastConfig = Function.call(Drivers.Pci:Bus:FactoryRadioAddress []):
+  LastId = Function.call(Drivers.Pci:Bus:FactoryRadioId []):
+  Result = Function.call(WifiPci:Factory:Snapshot [LastConfig,0]):
+  Kernel.serial.write("ZOS_RTW88_FACTORY "): Kernel.serial.number(LastId):
+  Kernel.serial.write(" status="): Kernel.serial.number(Result): Kernel.serial.write("\n"):
+ )
+ noticed brain Draw[usize L,usize Y,usize Right] (
+  Function.call(Taskbar:Chrome:Round [Right - 145,Y + 94,145,29,0x355242]):
+  Kernel.graphics.text(Right - 135,Y + 101,"Read data   (Enter)",Light,14):
+  if[LastConfig != Function.call(Drivers.Pci:Bus:FactoryRadioAddress []) or LastId != Function.call(Drivers.Pci:Bus:FactoryRadioId []) or Result == 0] (feed:) else()
+  if[Result == 1] (
+   Kernel.graphics.text(L,Y + 174,"Factory MAC",Light,14):
+   usize X = L + 94: u32 I = 1:
+   loop (
+    u32 Byte = Function.call(WifiPci:Factory:Snapshot [LastConfig,I]):
+    u32 N = 0:
+    loop (
+     u32 Digit = Byte / 16:
+     if[N == 1] (Digit = Byte % 16:) else()
+     if[Digit > 9] (Digit = Digit + 55:) else (Digit = Digit + 48:)
+     X = X + usize(Function.call(Font:Ui:Glyph [u8(Digit),X,Y + 174,Light,14,Right])):
+     if[N == 1] (loop.end:) else()
+     N = 1:
+    )
+    if[I == 6] (loop.end:) else()
+    X = X + usize(Function.call(Font:Ui:Glyph [58,X,Y + 174,Light,14,Right])):
+    I = I + 1:
+   )
+   Kernel.graphics.text(L,Y + 199,"Silicon cut",Muted,13):
+   Kernel.graphics.number(L + 75,Y + 199,u64(Function.call(WifiPci:Factory:Snapshot [LastConfig,7])),Light,13):
+   u32 Rfe = Function.call(WifiPci:Factory:Snapshot [LastConfig,8]):
+   if[Rfe != 255] (
+    Kernel.graphics.text(L,Y + 222,"RF front end",Muted,13):
+    Kernel.graphics.number(L + 92,Y + 222,u64(Rfe),Light,13):
+   ) else()
+   u32 Plan = Function.call(WifiPci:Factory:Snapshot [LastConfig,9]):
+   if[Plan != 255] (
+    Kernel.graphics.text(L,Y + 245,"Channel plan",Muted,13):
+    Kernel.graphics.number(L + 92,Y + 245,u64(Plan),Light,13):
+   ) else()
+  ) else if[Result == 2] (Kernel.graphics.text(L,Y + 174,"PCI register access unavailable.",Muted,14):) else if[Result == 3] (
+   Kernel.graphics.text(L,Y + 174,"The adapter still owns an active DMA engine.",Muted,14):
+  ) else if[Result == 4] (Kernel.graphics.text(L,Y + 174,"Radio asleep. Factory memory is unavailable.",Muted,14):) else if[Result == 5] (
+   Kernel.graphics.text(L,Y + 174,"Factory memory is busy.",Muted,14):
+  ) else if[Result == 6] (Kernel.graphics.text(L,Y + 174,"Factory memory read timed out.",Muted,14):) else (
+   Kernel.graphics.text(L,Y + 174,"Factory data is missing or invalid.",Muted,14):
+  )
+ )
+)

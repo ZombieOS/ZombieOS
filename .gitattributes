@@ -1,0 +1,61 @@
+# Temporary Z# highlighting and language statistics until Linguist supports Z#.
+# Remove these overrides and the one in Packages/NotesOS when support lands.
+*.zsharp linguist-language=JavaScript
+*.zscene linguist-language=JavaScript
+project.zsettings linguist-language=JavaScript
+Kernel.zkern linguist-language=JavaScript
+
+# Compiled releases, SDK output and local caches.
+**/build/** linguist-generated
+/Dependency/** linguist-vendored
+/Packages/*/Packages/** linguist-generated
+/Packages/*/Bytecode/** linguist-generated
+**/*.iso.build/** linguist-generated
+*.iso.build.lock linguist-generated
+**/*.zpackage.build/** linguist-generated
+**/*.o.sources/** linguist-generated
+**/.zos-release-*/** linguist-generated
+.zsharp-kernel-build.json linguist-generated
+kernel.c linguist-generated
+kernel_runtime.c linguist-generated
+zombieos-kernel.c linguist-generated
+user_image.c linguist-generated
+optional_release.c linguist-generated
+preload.bin linguist-generated
+preload.json linguist-generated
+preload.index linguist-generated
+*.elf linguist-generated
+*.o linguist-generated
+*.zbc.bin linguist-generated
+**/.zsharp/** linguist-generated
+**/.ztemp/** linguist-generated
+**/.zsharp-bytecode/** linguist-generated
+**/__pycache__/** linguist-generated
+*.py[cod] linguist-generated
+*.iso linguist-generated
+*.zbc linguist-generated
+*.zapp linguist-generated
+*.zgame linguist-generated
+*.zpackage linguist-generated
+/native/.phy-*/** linguist-generated
+
+# Tracked build inputs produced by the PHY importer and font atlas generator.
+/native/rtl8851be_phy_tables.inc text eol=lf linguist-generated
+/native/rtl8851be_phy_regs.inc text eol=lf linguist-generated
+/native/font/ascii.a4 linguist-generated
+/native/firmware/realtek/rtw8851b-ce-cut1.lz4 linguist-generated
+
+Buid.sh text eol=lf
+user/*.S text eol=lf
+tools/build-* text eol=lf
+tools/iso-* text eol=lf
+tools/import-* text eol=lf
+tools/Packages/*.zsharp text eol=lf
+native/zos-cc text eol=lf
+native/*.sh text eol=lf
+
+# Preserve this checkout's existing language exclusions. Count the hosted Z# tools.
+*.iso binary
+native/** linguist-vendored
+tools/** linguist-vendored
+tools/Packages/** -linguist-vendored

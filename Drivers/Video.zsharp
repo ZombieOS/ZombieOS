@@ -1,0 +1,114 @@
+zsharp = type.script
+
+// UVC uncompressed preview. Enable the VS alternate only while CameraOS is open.
+// Endpoint-zero calls run from the desktop loop, never from transfer completion.
+noticed room Stream[] (
+ u32 Port: u32 Slot: u32 Dci: u32 Interface:
+ usize Ring: usize Banks:
+ u32 Bytes: u32 Spacing:
+ u32 ReadTrb: u32 ReadBank: u32 Stage: u32 Seen:
+ status Configured: status Active:
+ noticed u32 Codec[u32 Op,usize Data,u32 A,u32 B,u32 C] import[zos_uvc]:
+ noticed u32 State[] (feed(Stage):)
+ silent u32 Field[u32 N] (feed(Function.call(Drivers.Video:Stream:Codec [N,0,0,0,0])):)
+ silent brain Queue[u32 Index] (
+  usize T = Function.call(Drivers.Usb:Queue:Push [Ring,u64(Banks+usize(Index)*usize(Spacing)),Bytes,0x80001424]):
+ )
+ silent brain Free[] (
+  Active = dead:
+  u32 Released = Function.call(Drivers.Video:Stream:Codec [17,0,0,0,0]):
+  Port = 0: Slot = 0: Configured = dead: Seen = 0: Stage = 0:
+ )
+ noticed brain Detach[u32 Id] (
+  if[Slot == Id and Slot != 0] (
+   Function.call(Drivers.Video:Stream:Free []):
+   Kernel.serial.write("ZOS_CAMERA_DISCONNECTED\n"):
+  ) else()
+ )
+ noticed brain Close[] (
+  Active = dead:
+  if[Configured and Function.call(Drivers.Usb:Devices:SelectVideo [Port]) == Port and Slot == Function.call(Drivers.Usb:Devices:VideoSlot [])] (
+   status Idle = Function.call(Drivers.Usb:Devices:VideoControl [1,11,0,Interface,0]):
+   status Dropped = Function.call(Drivers.Usb:Devices:RemoveVideoEndpoint [Dci]):
+  ) else()
+  Function.call(Drivers.Video:Stream:Free []):
+ )
+ silent status Negotiate[] (
+  if[not Function.call(Drivers.Usb:Devices:VideoUsable [])] (feed(dead):) else()
+  usize B = Function.call(Drivers.Usb:Devices:DescriptorBuffer []):
+  if[not Function.call(Drivers.Usb:Devices:Descriptor [2,9])] (feed(dead):) else()
+  u32 Size = u32(Kernel.memory.read8(B+2))+u32(Kernel.memory.read8(B+3))*256:
+  if[Size < 9 or Size > 4096 or not Function.call(Drivers.Usb:Devices:Descriptor [2,Size])] (feed(dead):) else()
+  if[Function.call(Drivers.Video:Stream:Codec [1,B,Size,Function.call(Drivers.Usb:Devices:VideoSpeed []),0]) == 0] (Stage = 2: feed(dead):) else()
+  Interface = Function.call(Drivers.Video:Stream:Field [2]):
+  u32 Config = Function.call(Drivers.Video:Stream:Field [3]):
+  if[not Function.call(Drivers.Usb:Devices:VideoControl [128,8,0,0,1])] (feed(dead):) else()
+  // SET_CONFIGURATION resets all interfaces. Keep an already active microphone.
+  if[Kernel.memory.read8(B) == 0] (
+   if[not Function.call(Drivers.Usb:Devices:VideoControl [0,9,Config,0,0])] (feed(dead):) else()
+  ) else if[u32(Kernel.memory.read8(B)) != Config] (feed(dead):) else()
+  u32 Len = Function.call(Drivers.Video:Stream:Field [4]):
+  u32 Built = Function.call(Drivers.Video:Stream:Codec [5,B,0,0,0]):
+  if[not Function.call(Drivers.Usb:Devices:VideoControl [0x21,1,0x100,Interface,Len])] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:VideoControl [0xa1,0x81,0x100,Interface,Len])] (feed(dead):) else()
+  if[Function.call(Drivers.Video:Stream:Codec [6,B,Len,0,0]) == 0] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:VideoControl [0x21,1,0x200,Interface,Len])] (feed(dead):) else()
+  u32 Alt = Function.call(Drivers.Video:Stream:Field [7]):
+  u32 Packet = Function.call(Drivers.Video:Stream:Field [8]):
+  u32 Burst = Function.call(Drivers.Video:Stream:Field [9]):
+  u32 Interval = Function.call(Drivers.Video:Stream:Field [10]):
+  Dci = Function.call(Drivers.Video:Stream:Field [11]):
+  Bytes = Packet*(Burst+1): Spacing = 128:
+  loop (if[Spacing >= Bytes] (loop.end:) else() Spacing = Spacing*2:)
+  if[Function.call(Drivers.Video:Stream:Codec [12,0,0,0,0]) == 0] (feed(dead):) else()
+  Banks = Function.call(Drivers.Usb:Devices:VideoBanks [Spacing]):
+  Ring = Function.call(Drivers.Usb:Devices:VideoRing []):
+  if[Banks == 0 or Ring == 0 or not Function.call(Drivers.Usb:Devices:VideoEndpoint [Dci,Ring,Packet,Burst,Interval])] (feed(dead):) else()
+  Configured = alive:
+  if[not Function.call(Drivers.Usb:Devices:VideoControl [1,11,Alt,Interface,0])] (feed(dead):) else()
+  ReadBank = 0: ReadTrb = 0:
+  u32 I = 0:
+  loop (
+   if[I == 128] (loop.end:) else()
+   Function.call(Drivers.Video:Stream:Queue [I]):
+   I = I + 1:
+  )
+  Active = alive: Stage = 3:
+  Function.call(Drivers.Xhci:Host:Doorbell [Slot,Dci]):
+  Kernel.serial.write("ZOS_CAMERA_STREAM\n"): feed(alive):
+ )
+ noticed brain Open[] (
+  Port = Function.call(Drivers.Usb:Devices:SelectVideo [0]):
+  if[Port == 0] (Stage = 1: Kernel.serial.write("ZOS_CAMERA_ABSENT\n"): feed:) else()
+  Slot = Function.call(Drivers.Usb:Devices:VideoSlot []):
+  Stage = 4:
+  if[not Function.call(Drivers.Video:Stream:Negotiate [])] (
+   u32 Error = Stage: Function.call(Drivers.Video:Stream:Close []): Stage = Error:
+  ) else()
+ )
+ noticed status Completion[u32 Id,u32 Ep,usize Trb,u32 Code,u32 Left] (
+  if[Slot == 0 or Id != Slot or Ep != Dci or not Configured] (feed(dead):) else()
+  if[not Active or Code == 14 or Code == 15] (feed(alive):) else()
+  if[Trb != Ring + usize(ReadTrb)*16 or Left > Bytes] (Active = dead: Stage = 5: feed(alive):) else()
+  if[Code == 1 or Code == 13] (
+   usize V = Function.call(Memory:Dma:Virtual [Banks + usize(ReadBank)*usize(Spacing)]):
+   u32 Frame = Function.call(Drivers.Video:Stream:Codec [13,V,Bytes-Left,0,0]):
+  ) else if[Code == 23 or Code == 4] (
+   u32 Lost = Function.call(Drivers.Video:Stream:Field [14]):
+  ) else (Active = dead: Stage = 5: feed(alive):)
+  Function.call(Drivers.Video:Stream:Queue [ReadBank]):
+  ReadBank = (ReadBank + 1)%128: ReadTrb = (ReadTrb + 1)%250:
+  Function.call(Drivers.Xhci:Host:Doorbell [Slot,Dci]):
+  feed(alive):
+ )
+ noticed status Poll[] (
+  if[Stage == 5] (Function.call(Drivers.Video:Stream:Close []): Stage = 4: feed(alive):) else()
+  if[not Active] (feed(dead):) else()
+  u32 I = 0:
+  loop (if[I == 4] (loop.end:) else() Function.call(Drivers.Xhci:Host:Poll []): I = I + 1:)
+  u32 Number = Function.call(Drivers.Video:Stream:Field [15]):
+  if[Number == Seen] (feed(dead):) else()
+  if[Seen == 0] (Kernel.serial.write("ZOS_CAMERA_FRAME\n"):) else()
+  Seen = Number: feed(alive):
+ )
+)

@@ -1,0 +1,20 @@
+zsharp = type.script
+
+noticed room Palette[] (
+ import zos_colorlab.Main():
+
+ noticed brain Lime[] (
+  Main.Design.background.set: #345715:
+  Main.Swatch.content.set: "Lime / #345715":
+ )
+
+ noticed brain Mint[] (
+  Main.Design.background.set: #14543D:
+  Main.Swatch.content.set: "Mint / #14543D":
+ )
+
+ noticed brain Pine[] (
+  Main.Design.background.set: #183E30:
+  Main.Swatch.content.set: "Pine / #183E30":
+ )
+)

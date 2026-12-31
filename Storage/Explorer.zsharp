@@ -1,0 +1,536 @@
+zsharp = type.script
+
+// Mount the first readable filesystem on the selected USB block device. Raw
+// volumes, primary MBR entries and validated GPT entries share these bounds.
+noticed room Volume[] (
+ u32 Type = 0:
+ usize Sector = 0:
+ u32 VolumeNumber = 0:
+ u32 Candidate = 0:
+ u32 MountBase = 0:
+ u32 MountLength = 0:
+ status MountWrite = dead:
+ status ReadOnlyProbe = dead:
+ status Skipped = dead:
+ status Partitioned = dead:
+ noticed status HasPartitions[] (feed(Partitioned):)
+ noticed u32 PartitionNumber[] (feed(VolumeNumber + 1):)
+ silent status Choose[u32 Base,u32 Length,u32 Size,status Write,u8 Id] (
+  if[not Function.call(Storage.Explorer:Volume:Probe [Base,Length,Size,Write,Id])] (feed(dead):) else()
+  if[Candidate == VolumeNumber] (feed(alive):) else()
+  Candidate = Candidate + 1: Skipped = alive: Type = 0: feed(dead):
+ )
+
+ // PartitionType is zero for a raw volume or a GPT entry. A recognized
+ // filesystem in a differently labelled MBR entry remains browseable.
+ silent status Probe[u32 Base, u32 Length, u32 DiskSize, status AllowWrites, u8 PartitionType] (
+  if[Length == 0 or u64(Base) + Length > u64(DiskSize)] (feed(dead):) else()
+  MountBase = Base: MountLength = Length: AllowWrites = AllowWrites and not ReadOnlyProbe:
+  status FatData = PartitionType != 7 and PartitionType != 0x83:
+  Function.call(Storage.Block:Io:Select [Base,Length,AllowWrites and FatData]):
+  if[Function.call(Storage.Fat:Volume:Mount [Base, Length])] (Type = 1: MountWrite = AllowWrites and FatData: feed(alive):) else()
+  Function.call(Storage.Block:Io:Select [Base,Length,AllowWrites and (PartitionType == 0 or PartitionType == 7)]):
+  if[Function.call(Storage.Exfat:Volume:Mount [Base, Length])] (Type = 3: MountWrite = AllowWrites and (PartitionType == 0 or PartitionType == 7): feed(alive):) else()
+  Function.call(Storage.Block:Io:Select [Base,Length,AllowWrites and (PartitionType == 0 or PartitionType == 0x83)]):
+  if[Function.call(Storage.Ext:Volume:Mount [Base, Length])] (Type = 2: MountWrite = AllowWrites and (PartitionType == 0 or PartitionType == 0x83): feed(alive):) else()
+  feed(dead):
+ )
+ // A primary MBR partition may be browsed after a partial table failure.
+ // Writes require a consistent, non-overlapping table on the selected disk.
+ silent status MbrWritable[usize V,u32 Sectors] (
+  u32 I = 0: u32 Active = 0:
+  loop (
+   if[I >= 4] (feed(alive):) else()
+   usize A = V + 446 + usize(I) * 16:
+   u32 TypeId = u32(Kernel.memory.read8(A+4)):
+   u64 Start = u64(Kernel.memory.read16(A+8)) + u64(Kernel.memory.read16(A+10)) * 65536:
+   u64 Len = u64(Kernel.memory.read16(A+12)) + u64(Kernel.memory.read16(A+14)) * 65536:
+   u8 StatusByte = Kernel.memory.read8(A):
+   if[TypeId == 0] (
+    if[Len != 0 or Start != 0 or StatusByte != 0] (feed(dead):) else()
+   ) else (
+    if[StatusByte == 128] (Active = Active + 1:) else()
+    if[TypeId == 0xee or Active > 1 or (StatusByte != 0 and StatusByte != 128) or Start == 0 or Len == 0 or Start+Len > u64(Sectors)] (feed(dead):) else()
+    u32 J = 0:
+    loop (
+     if[J >= I] (loop.end:) else()
+     usize B = V + 446 + usize(J)*16:
+     u64 Other = u64(Kernel.memory.read16(B+8)) + u64(Kernel.memory.read16(B+10))*65536:
+     u64 Count = u64(Kernel.memory.read16(B+12)) + u64(Kernel.memory.read16(B+14))*65536:
+     if[Count != 0 and Start < Other+Count and Other < Start+Len] (feed(dead):) else()
+     J = J + 1:
+    )
+   )
+   I = I + 1:
+  )
+  feed(dead):
+ )
+ noticed u32 Refresh[] (
+  VolumeNumber = 0:
+  feed(Function.call(Storage.Explorer:Volume:FindVolume [])):
+ )
+ noticed u32 NextVolume[] (
+  VolumeNumber = VolumeNumber + 1:
+  u32 N = Function.call(Storage.Explorer:Volume:FindVolume []):
+  if[Type != 0] (feed(N):) else()
+  feed(Function.call(Storage.Explorer:Volume:Refresh [])):
+ )
+ silent u32 FindVolume[] (
+  MountEpoch = MountEpoch + 1:
+  Candidate = 0: Partitioned = dead: Skipped = dead:
+  Type = 0: Depth = 0: LocationSerial = LocationSerial + 1:
+  Function.call(Storage.Block:Media:Resolve []):
+  if[Function.call(Storage.Block:Media:StorageCount []) == 0] (feed(0):) else()
+  u32 Size = Function.call(Storage.Block:Media:SectorCount []):
+  if[Size == 0] (feed(0):) else()
+  if[Sector == 0] (Sector = Function.call(Memory:Dma:Allocate [1024, 512]):) else()
+  if[Sector == 0] (feed(0):) else()
+  if[not Function.call(Storage.Block:Media:ReadSector [0, Sector])] (feed(0):) else()
+  usize V = Function.call(Memory:Dma:Virtual [Sector]):
+  status Mbr = Kernel.memory.read16(V + 510) == 0xaa55:
+  status Protective = dead:
+  u32 I = 0:
+  if[Mbr] (
+   loop (
+    if[I >= 4] (loop.end:) else()
+    if[Kernel.memory.read8(V + 450 + usize(I) * 16) == 0xee] (Protective = alive:) else()
+    I = I + 1:
+   )
+  ) else()
+  if[Protective] (
+   u32 N = Function.call(Storage.Gpt:Table:Scan []):
+   Partitioned = N > 1:
+   u32 Pass = 0:
+   loop (
+    if[Pass == 2] (feed(0):) else()
+    I = 0:
+    loop (
+     if[I >= N] (loop.end:) else()
+     status Write = Function.call(Storage.Gpt:Table:Writable [I]):
+     if[(Pass == 0 and Write) or (Pass == 1 and not Write)] (
+      if[Function.call(Storage.Explorer:Volume:Choose [Function.call(Storage.Gpt:Table:Start [I]), Function.call(Storage.Gpt:Table:Length [I]), Size, Write, 0])] (feed(Function.call(Storage.Explorer:Volume:Count [])):) else()
+     ) else()
+     I = I + 1:
+    )
+    Pass = Pass + 1:
+   )
+  ) else()
+  // LBA zero may contain both a filesystem boot record and an MBR.
+  // A lost protective entry must never expose GPT sectors to raw writes.
+  status ClearHeaders = Size > 2:
+  if[ClearHeaders] (
+   if[not Function.call(Storage.Block:Media:ReadSector [1,Sector+512]) or Kernel.memory.read64(V+512) == 0x5452415020494645] (ClearHeaders = dead:) else()
+   if[not Function.call(Storage.Block:Media:ReadSector [Size-1,Sector+512]) or Kernel.memory.read64(V+512) == 0x5452415020494645] (ClearHeaders = dead:) else()
+  ) else()
+  status HasTableBytes = dead:
+  usize Byte = 446:
+  loop (
+   if[Byte >= 510] (loop.end:) else()
+   if[Kernel.memory.read8(V + Byte) != 0] (HasTableBytes = alive: loop.end:) else()
+   Byte = Byte + 1:
+  )
+  if[Mbr and HasTableBytes] (
+   u32 Parts = 0: I = 0:
+   loop (
+    if[I == 4] (loop.end:) else()
+    if[Kernel.memory.read8(V + 450 + usize(I)*16) != 0] (Parts = Parts + 1:) else()
+    I = I + 1:
+   )
+   Partitioned = Parts > 1:
+   status Consistent = ClearHeaders and Function.call(Storage.Explorer:Volume:MbrWritable [V,Size]):
+   I = 0:
+   loop (
+    if[I >= 4] (loop.end:) else()
+    usize A = V + 446 + usize(I) * 16:
+    u8 K = Kernel.memory.read8(A + 4):
+    // FAT, exFAT/NTFS basic data, and Linux filesystem entries only.
+    if[K == 1 or K == 4 or K == 6 or K == 7 or K == 11 or K == 12 or K == 14 or K == 0x83] (
+     u32 Base = u32(Kernel.memory.read16(A + 8)) + u32(Kernel.memory.read16(A + 10)) * 65536:
+     u32 Length = u32(Kernel.memory.read16(A + 12)) + u32(Kernel.memory.read16(A + 14)) * 65536:
+     if[Base > 0] (
+      if[Function.call(Storage.Explorer:Volume:Choose [Base,Length,Size,Consistent,K])] (feed(Function.call(Storage.Explorer:Volume:Count [])):) else()
+     ) else()
+    ) else()
+    I = I + 1:
+   )
+  ) else()
+  if[Skipped] (feed(0):) else()
+  if[Function.call(Storage.Explorer:Volume:Choose [0,Size,Size,ClearHeaders and not HasTableBytes,0])] (feed(Function.call(Storage.Explorer:Volume:Count [])):) else()
+  feed(0):
+ )
+ // Each breadcrumb carries its on-disk directory key and display name.
+ usize Trail = 0:
+ u32 Depth = 0:
+ u32 LocationSerial = 0:
+ noticed u32 DirectoryKey[] (feed(LocationSerial):)
+ noticed u32 DirectoryDepth[] (feed(Depth):)
+ noticed u8 FolderChar[u32 Column] (
+  if[Depth == 0 or Column >= 255] (feed(0):) else()
+  feed(Kernel.memory.read8(Trail + usize(Depth - 1)*264 + 8 + usize(Column))):
+ )
+ noticed status ListFolder[u64 Key] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:ListFolder [Key])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:ListFolder [Key])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:ListFolder [Key])):) else()
+  feed(dead):
+ )
+ noticed status ListPage[u64 Key,u32 OffsetEntries] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:ListPage [Key,OffsetEntries])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:ListPage [Key,OffsetEntries])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:ListPage [Key,OffsetEntries])):) else()
+  feed(dead):
+ )
+ noticed status HasNextPage[] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:HasNextPage [])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:HasNextPage [])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:Truncated [])):) else()
+  feed(dead):
+ )
+ noticed u64 CurrentFolder[] (
+  if[Depth == 0] (feed(0):) else()
+  feed(Kernel.memory.read64(Trail + usize(Depth - 1)*264)):
+ )
+ noticed u64 FolderKey[u32 Index] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:FolderKey [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:FolderKey [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:FolderKey [Index])):) else()
+  feed(0):
+ )
+ noticed u64 LogicalBytes[u32 Index] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:LogicalBytes [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:LogicalBytes [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:LogicalBytes [Index])):) else()
+  feed(0xffffffffffffffff):
+ )
+ noticed status EnterFolder[u32 Index] (
+  if[Depth >= 64 or not Function.call(Storage.Block:Io:Current []) or not Function.call(Storage.Explorer:Volume:IsDirectory [Index])] (feed(dead):) else()
+  if[Trail == 0] (
+   usize Physical = Function.call(Memory:Dma:Allocate [16896,8]):
+   if[Physical == 0] (feed(dead):) else()
+   Trail = Function.call(Memory:Dma:Virtual [Physical]):
+  ) else()
+  u64 Key = Function.call(Storage.Explorer:Volume:FolderKey [Index]):
+  if[Key == 0] (feed(dead):) else()
+  usize Record = Trail + usize(Depth)*264:
+  Kernel.memory.write64(Record,Key):
+  u32 I = 0:
+  loop (
+   if[I >= 255] (loop.end:) else()
+   u8 C = Function.call(Storage.Explorer:Volume:NameChar [Index,I]):
+   Kernel.memory.write8(Record + 8 + usize(I),C):
+   if[C == 0] (loop.end:) else()
+   I = I + 1:
+  )
+  if[not Function.call(Storage.Explorer:Volume:ListFolder [Key])] (
+   if[not Function.call(Storage.Explorer:Volume:ListFolder [Function.call(Storage.Explorer:Volume:CurrentFolder [])])] (Type = 0: Depth = 0: LocationSerial = LocationSerial + 1:) else()
+   feed(dead):
+  ) else()
+  Depth = Depth + 1: LocationSerial = LocationSerial + 1:
+  feed(alive):
+ )
+ noticed status Parent[] (
+  if[Depth == 0 or not Function.call(Storage.Block:Io:Current [])] (feed(dead):) else()
+  Depth = Depth - 1: LocationSerial = LocationSerial + 1:
+  if[Function.call(Storage.Explorer:Volume:ListFolder [Function.call(Storage.Explorer:Volume:CurrentFolder [])])] (feed(alive):) else()
+  Type = 0: Depth = 0: feed(dead):
+ )
+ noticed status ReloadFolder[] (
+  if[not Function.call(Storage.Block:Io:Current []) or Type == 0] (feed(dead):) else()
+  feed(Function.call(Storage.Explorer:Volume:ListFolder [Function.call(Storage.Explorer:Volume:CurrentFolder [])])):
+ )
+ // A settings scan or a document window can borrow the single filesystem reader.
+ // Preserve FileOS breadcrumbs, preview and selected volume across the operation.
+ u32 SavedInternal = 0: u32 SavedUsb = 0: u32 SavedKind = 0:
+ u32 SavedVolume = 0: u32 SavedDepth = 0: u32 SavedSerial = 0:
+ u32 SavedBase = 0: u32 SavedLength = 0: status SavedWrite = dead:
+ status SavedPartitioned = dead: status SavedPreview = dead:
+ usize SavedTrail = 0: usize ScanTrail = 0:
+ status SharedMount = dead:
+ u32 CachedDisk = 0: u32 CachedVolume = 0: u32 CachedKind = 0:
+ u32 CachedBase = 0: u32 CachedLength = 0: status CachedPartitioned = dead:
+ status CachedLive = dead: u32 MountEpoch = 0: u32 CachedEpoch = 0:
+ noticed brain ForgetScan[] (CachedDisk = 0: CachedLive = dead:)
+ silent status MountKnown[u32 Kind,u32 Base,u32 Length,status Write] (
+  MountBase = Base: MountLength = Length: MountWrite = Write:
+  Function.call(Storage.Block:Io:Select [Base,Length,Write]):
+  Type = Kind: MountEpoch = MountEpoch + 1:
+  if[Kind == 1] (feed(Function.call(Storage.Fat:Volume:Mount [Base,Length])):) else()
+  if[Kind == 2] (feed(Function.call(Storage.Ext:Volume:Mount [Base,Length])):) else()
+  if[Kind == 3] (feed(Function.call(Storage.Exfat:Volume:Mount [Base,Length])):) else()
+  feed(dead):
+ )
+ noticed status Borrow[u32 Disk,u32 Number,status Opening] (
+  SavedInternal = Function.call(Storage.Block:Media:InternalIndex []):
+  SavedUsb = Function.call(Drivers.Usb:Devices:SelectedPort []):
+  SavedVolume = VolumeNumber: SavedDepth = Depth: SavedSerial = LocationSerial:
+  SavedBase = MountBase: SavedLength = MountLength: SavedWrite = MountWrite:
+  SavedKind = Type: SavedPartitioned = Partitioned:
+  if[not Function.call(Storage.Block:Io:Current [])] (SavedKind = 0:) else()
+  SavedPreview = SavedKind != 0 and Function.call(Storage.Explorer:Volume:PreviewSize []) > 0:
+  SharedMount = SavedKind != 0 and Disk == Function.call(Storage.Block:Media:SelectedPort []) and Number == SavedVolume:
+  SavedTrail = Trail: Trail = ScanTrail: Depth = 0:
+  if[not Function.call(Storage.Block:Media:SelectId [Disk])] (SharedMount = dead: Type = 0: feed(dead):) else()
+  if[SharedMount] (feed(alive):) else()
+  VolumeNumber = Number:
+  if[not Opening and Disk == CachedDisk and Number == CachedVolume] (
+   Partitioned = CachedPartitioned:
+   if[CachedLive and MountEpoch == CachedEpoch] (
+    Type = CachedKind: MountBase = CachedBase: MountLength = CachedLength: MountWrite = dead:
+    Function.call(Storage.Block:Io:Select [CachedBase,CachedLength,dead]):
+    feed(alive):
+   ) else()
+   if[Function.call(Storage.Explorer:Volume:MountKnown [CachedKind,CachedBase,CachedLength,dead])] (feed(alive):) else()
+   Type = 0: feed(dead):
+  ) else()
+  ReadOnlyProbe = not Opening:
+  u32 Entries = Function.call(Storage.Explorer:Volume:FindVolume []):
+  ReadOnlyProbe = dead:
+  if[Type == 0] (feed(dead):) else()
+  CachedDisk = Disk: CachedVolume = Number: CachedKind = Type:
+  CachedBase = MountBase: CachedLength = MountLength: CachedPartitioned = Partitioned:
+  feed(alive):
+ )
+ noticed brain ReturnBorrow[status Keep] (
+  if[Keep] (
+   ScanTrail = SavedTrail: LocationSerial = SavedSerial + 1:
+   CachedLive = dead: feed:
+  ) else()
+  CachedLive = SavedKind == 0 and Type != 0: CachedEpoch = MountEpoch:
+  ScanTrail = Trail: Trail = SavedTrail:
+  Function.call(Storage.Block:Media:RestoreSelection [SavedInternal,SavedUsb]):
+  VolumeNumber = SavedVolume: Depth = SavedDepth: LocationSerial = SavedSerial:
+  Partitioned = SavedPartitioned: Type = SavedKind:
+  if[Type != 0] (
+   status Ok = SharedMount:
+   if[not Ok] (Ok = Function.call(Storage.Explorer:Volume:MountKnown [SavedKind,SavedBase,SavedLength,SavedWrite]):) else()
+   if[Ok] (Ok = Function.call(Storage.Explorer:Volume:ReloadFolder []):) else()
+   if[not Ok] (Type = 0: Depth = 0: LocationSerial = LocationSerial + 1:) else if[SavedPreview] (
+    Function.call(Storage.Explorer:Volume:OpenText [PreviewIndex]):
+   ) else()
+  ) else (Function.call(Storage.Block:Io:Select [0,0,dead]):)
+ )
+ noticed u32 Kind[] (feed(Type):)
+ noticed status Mounted[] (feed(Type != 0):)
+ noticed u32 Count[] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:Count [])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:Count [])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:Count [])):) else()
+  feed(0):
+ )
+ noticed status Truncated[] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:Truncated [])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:Truncated [])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:Truncated [])):) else()
+  feed(dead):
+ )
+ noticed status IsDirectory[u32 Index] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:IsDirectory [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:IsDirectory [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:IsDirectory [Index])):) else()
+  feed(dead):
+ )
+ noticed u8 PackageKind[u32 Index] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:PackageKind [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:PackageKind [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:PackageKind [Index])):) else()
+  feed(0):
+ )
+ noticed status IsPackage[u32 Index] (feed(Function.call(Storage.Explorer:Volume:PackageKind [Index]) != 0):)
+ noticed status IsText[u32 Index] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:IsText [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:IsText [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:IsText [Index])):) else()
+  feed(dead):
+ )
+ noticed u8 NameChar[u32 Index, u32 Column] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:NameChar [Index, Column])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:NameChar [Index, Column])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:NameChar [Index, Column])):) else()
+  feed(0):
+ )
+ noticed brain DrawName[u32 Index, usize X, usize Y, u32 Color, usize Scale] (
+  if[Type == 1] (Function.call(Storage.Fat:Volume:DrawName [Index, X, Y, Color, Scale]):) else()
+  if[Type == 2] (Function.call(Storage.Ext:Volume:DrawName [Index, X, Y, Color, Scale]):) else()
+  if[Type == 3] (Function.call(Storage.Exfat:Volume:DrawName [Index, X, Y, Color, Scale]):) else()
+ )
+ u32 PreviewIndex = 0:
+ noticed status OpenText[u32 Index] (
+  PreviewIndex = Index:
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:OpenText [Index])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:OpenText [Index])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:OpenText [Index])):) else()
+  feed(dead):
+ )
+ noticed u32 PreviewSize[] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:PreviewSize [])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:PreviewSize [])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:PreviewSize [])):) else()
+  feed(0):
+ )
+ noticed status PreviewClipped[] (
+  if[Type == 1] (feed(Function.call(Storage.Fat:Volume:PreviewClipped [])):) else()
+  if[Type == 2] (feed(Function.call(Storage.Ext:Volume:PreviewClipped [])):) else()
+  if[Type == 3] (feed(Function.call(Storage.Exfat:Volume:PreviewClipped [])):) else()
+  feed(dead):
+ )
+ noticed brain DrawPreview[usize X, usize Y, u32 Color, u32 Size, u32 Width, u32 Rows] (
+  if[Type == 1] (Function.call(Storage.Fat:Volume:DrawPreview [X, Y, Color, Size, Width, Rows]):) else()
+  if[Type == 2] (Function.call(Storage.Ext:Volume:DrawPreview [X, Y, Color, Size, Width, Rows]):) else()
+  if[Type == 3] (Function.call(Storage.Exfat:Volume:DrawPreview [X, Y, Color, Size, Width, Rows]):) else()
+ )
+)
+
+// Stage only the native target. The package window copies it into its own RAM.
+noticed room App[] (
+ usize Buffer = 0:
+ u32 Size = 0:
+ u32 DataOffset = 0:
+ usize NameBuffer = 0:
+ noticed status CanWrite[] (
+  if[not Function.call(Storage.Block:Io:Writable [])] (feed(dead):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 1] (feed(Function.call(Storage.Fat:Volume:Writable [])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 2] (feed(Function.call(Storage.Ext:Volume:Writable [])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 3] (feed(Function.call(Storage.Exfat:Volume:Writable [])):) else()
+  feed(dead):
+ )
+ noticed status ExactName[u32 Index] (
+  if[Index >= Function.call(Storage.Explorer:Volume:Count []) or Function.call(Storage.Explorer:Volume:IsDirectory [Index])] (feed(dead):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 1] (feed(Function.call(Storage.Fat:Volume:ExactName [Index])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 2] (feed(Function.call(Storage.Ext:Volume:ExactName [Index])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 3] (feed(Function.call(Storage.Exfat:Volume:ExactName [Index])):) else()
+  feed(dead):
+ )
+ noticed u32 FileSize[u32 Index] (
+  if[not Function.call(Storage.Block:Io:Current []) or not Function.call(Storage.Explorer:App:ExactName [Index])] (feed(0xffffffff):) else()
+  u32 Kind = Function.call(Storage.Explorer:Volume:Kind []):
+  if[Kind == 1] (feed(Function.call(Storage.Fat:Volume:FileSize [Index])):) else()
+  if[Kind == 2] (feed(Function.call(Storage.Ext:Volume:FileSize [Index])):) else()
+  if[Kind == 3] (feed(Function.call(Storage.Exfat:Volume:FileSize [Index])):) else()
+  feed(0xffffffff):
+ )
+ noticed u32 ReadText[u32 Index,usize Dest,u32 Capacity] (
+  if[not Function.call(Storage.Explorer:Volume:IsText [Index])] (feed(0xffffffff):) else()
+  feed(Function.call(Storage.Explorer:App:ReadFile [Index,Dest,Capacity])):
+ )
+ noticed u32 ReadFile[u32 Index,usize Dest,u32 Capacity] (
+  if[Dest == 0 or not Function.call(Storage.Block:Io:Current []) or not Function.call(Storage.Explorer:App:ExactName [Index])] (feed(0xffffffff):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 1] (feed(Function.call(Storage.Fat:Volume:ReadInto [Index,Dest,Capacity])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 2] (feed(Function.call(Storage.Ext:Volume:ReadInto [Index,Dest,Capacity])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 3] (feed(Function.call(Storage.Exfat:Volume:ReadInto [Index,Dest,Capacity])):) else()
+  feed(0xffffffff):
+ )
+ silent status WriteFile[usize Name,u32 Len,usize Content,u32 Bytes,status Replace] (
+  if[Name == 0 or Len == 0 or Len > 255 or (Bytes != 0 and Content == 0) or not Function.call(Storage.Explorer:App:CanWrite [])] (feed(dead):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 1] (feed(Function.call(Storage.Fat:Volume:Save [Name,Len,Content,Bytes,Replace])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 2] (feed(Function.call(Storage.Ext:Volume:Save [Name,Len,Content,Bytes,Replace])):) else()
+  if[Function.call(Storage.Explorer:Volume:Kind []) == 3] (feed(Function.call(Storage.Exfat:Volume:Save [Name,Len,Content,Bytes,Replace])):) else()
+  feed(dead):
+ )
+ u32 Changes = 0:
+ noticed u32 WriteRevision[] (feed(Changes):)
+ silent status Store[usize Name,u32 Len,usize Content,u32 Bytes,status Replace] (
+  status Saved = Function.call(Storage.Explorer:App:WriteFile [Name,Len,Content,Bytes,Replace]):
+  if[Saved] (Changes = Changes + 1:) else()
+  feed(Saved):
+ )
+ noticed status Create[usize Name,u32 Len,usize Content,u32 Bytes] (
+  feed(Function.call(Storage.Explorer:App:Store [Name,Len,Content,Bytes,dead])):
+ )
+ noticed status Replace[u32 Index,usize Content,u32 Bytes] (
+  if[not Function.call(Storage.Explorer:App:ExactName [Index])] (feed(dead):) else()
+  if[NameBuffer == 0] (
+   usize Phys = Function.call(Memory:Dma:Allocate [256,8]):
+   if[Phys == 0] (feed(dead):) else()
+   NameBuffer = Function.call(Memory:Dma:Virtual [Phys]):
+  ) else()
+  u32 N = 0:
+  loop (
+   if[N >= 255] (loop.end:) else()
+   u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [Index,N]):
+   if[Ch == 0] (loop.end:) else()
+   Kernel.memory.write8(NameBuffer+usize(N),Ch):
+   N = N + 1:
+  )
+  feed(Function.call(Storage.Explorer:App:Store [NameBuffer,N,Content,Bytes,alive])):
+ )
+ noticed usize PackageData[] (
+  if[Size == 0] (feed(0):) else()
+  feed(Buffer + usize(DataOffset)):
+ )
+ noticed u32 PackageSize[] (feed(Size):)
+ // Each filesystem follows its own on-disk chain, stopping after the target
+ // bytes. The return value is the complete file length, including host assets.
+ silent u64 Prefix[u32 Index,u32 Limit] (
+  u32 Kind = Function.call(Storage.Explorer:Volume:Kind []):
+  if[Kind == 1] (feed(Function.call(Storage.Fat:Volume:ReadPrefix [Index,Buffer,Limit])):) else()
+  if[Kind == 2] (feed(Function.call(Storage.Ext:Volume:ReadPrefix [Index,Buffer,Limit])):) else()
+  if[Kind == 3] (feed(Function.call(Storage.Exfat:Volume:ReadPrefix [Index,Buffer,Limit])):) else()
+  feed(0):
+ )
+ // The first local ZIP header carries the ZOS target. Desktop assets are
+ // unnecessary on ZOS. The target name must be targets/zos/<file> and fit
+ // entirely in the first sector alongside its header.
+ silent u32 TargetStart[usize P,u64 Outer,u8 Kind] (
+  if[Outer < 30 or Kernel.memory.read32(P) != 0x04034b50] (feed(0):) else()
+  u32 Version = u32(Kernel.memory.read16(P+4)):
+  u32 Flags = u32(Kernel.memory.read16(P+6)):
+  u32 Length = u32(Kernel.memory.read16(P+26)):
+  if[Version == 0 or Version > 20 or (Flags != 0 and Flags != 0x800) or Kernel.memory.read16(P+8) != 0 or Kernel.memory.read16(P+28) != 0] (feed(0):) else()
+  if[Length <= 12 or Length > 267 or u64(30 + Length) > Outer] (feed(0):) else()
+  usize Name = P + 30:
+  // Little-endian ASCII for "targets/" and "zos/".
+  if[Kernel.memory.read64(Name) != 0x2f73746567726174 or Kernel.memory.read32(Name+8) != 0x2f736f7a] (feed(0):) else()
+  u32 I = 12:
+  loop (
+   if[I == Length] (loop.end:) else()
+   u8 C = Kernel.memory.read8(Name + usize(I)):
+   if[C < 32 or C >= 127 or C == 47 or C == 92 or C == 58] (feed(0):) else()
+   I = I + 1:
+  )
+  if[Function.call(Storage.Text:Ascii:PackageKind [Name+12,Length-12]) != Kind] (feed(0):) else()
+  u32 Bytes = Kernel.memory.read32(P+22):
+  if[Bytes == 0 or Bytes > 4194304 or Kernel.memory.read32(P+18) != Bytes or u64(30+Length) + u64(Bytes) > Outer] (feed(0):) else()
+  feed(30+Length):
+ )
+ noticed brain ReleasePackage[] (
+  if[Buffer != 0] (Function.call(Memory:Ram:WipeAndRelease [Buffer]):) else()
+  Buffer = 0: Size = 0: DataOffset = 0:
+ )
+ silent status ReadPackage[u32 Index] (
+  u8 Kind = Function.call(Storage.Explorer:Volume:PackageKind [Index]):
+  if[Kind == 0] (feed(dead):) else()
+  Buffer = Function.call(Memory:Ram:Allocate [512]):
+  if[Buffer == 0] (feed(dead):) else()
+  u64 Outer = Function.call(Storage.Explorer:App:Prefix [Index,512]):
+  if[Outer < 4] (feed(dead):) else()
+  u32 Start = 0: u32 Bytes = 0:
+  if[Kernel.memory.read32(Buffer) == 0x04034b50] (
+   Start = Function.call(Storage.Explorer:App:TargetStart [Buffer,Outer,Kind]):
+   if[Start == 0] (feed(dead):) else()
+   Bytes = Kernel.memory.read32(Buffer+22):
+  ) else (
+   if[Outer > 4194304] (feed(dead):) else()
+   Bytes = u32(Outer):
+  )
+  u32 Needed = Start + Bytes:
+  if[Needed > 512] (
+   Function.call(Storage.Explorer:App:ReleasePackage []):
+   // FAT and ext copy whole sectors, including the last partial sector.
+   Buffer = Function.call(Memory:Ram:Allocate [usize((Needed + 511) / 512) * 512]):
+   if[Buffer == 0] (feed(dead):) else()
+   if[Function.call(Storage.Explorer:App:Prefix [Index,Needed]) != Outer] (feed(dead):) else()
+  ) else()
+  if[Start != 0] (
+   if[Function.call(Storage.Explorer:App:TargetStart [Buffer,Outer,Kind]) != Start or Kernel.memory.read32(Buffer+22) != Bytes] (feed(dead):) else()
+   u32 Checksum = Function.call(Storage.Gpt:Table:Checksum [0xffffffff,Buffer+usize(Start),Bytes]):
+   if[Kernel.bits.not(Checksum) != Kernel.memory.read32(Buffer+14)] (feed(dead):) else()
+  ) else()
+  DataOffset = Start: Size = Bytes:
+  feed(alive):
+ )
+ noticed status Open[u32 Index] (
+  Function.call(Storage.Explorer:App:ReleasePackage []):
+  if[Function.call(Storage.Explorer:App:ReadPackage [Index])] (feed(alive):) else()
+  Function.call(Storage.Explorer:App:ReleasePackage []): feed(dead):
+ )
+)

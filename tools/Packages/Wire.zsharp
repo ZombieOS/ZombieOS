@@ -1,0 +1,38 @@
+zsharp = type.script
+
+noticed room Wire[] (
+ import ZSharp.CLI():
+ silent text() Digits = ["0","1","2","3","4","5","6","7","8","9","a","b","c","d","e","f"]:
+
+ noticed text Little32[number Value] (
+  text Out = "":
+  number I = 0:
+  loop (
+   if[I == 4] (loop.end:) else()
+   number B = Value % 256:
+   Out = Out + Digits[(B - B % 16) / 16] + Digits[B % 16]:
+   Value = (Value - B) / 256:
+   I = I + 1:
+  )
+  feed(Out):
+ )
+
+ // FS.readHex returns an empty string at EOF. Bound the search and reject
+ // overlong inputs rather than accepting a truncated asset.
+ noticed number Size[text File] (
+  number Low = 0:
+  number High = 16777216:
+  if[FS.readHex(File, High, 1) != ""] (
+   CLI.error("Oversized binary input " + File):
+   CLI.exit(1):
+  ) else()
+  loop (
+   if[High == Low] (loop.end:) else()
+   number Sum = Low + High:
+   number Mid = (Sum - Sum % 2) / 2:
+   if[FS.readHex(File, Mid, 1) == ""] (High = Mid:) else(Low = Mid + 1:)
+  )
+  if[Low == 0] (CLI.error("Empty binary input " + File): CLI.exit(1):) else()
+  feed(Low):
+ )
+)

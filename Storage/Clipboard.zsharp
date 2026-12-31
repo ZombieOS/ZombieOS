@@ -1,0 +1,43 @@
+zsharp = type.script
+
+// One guest-owned file snapshot. It has no references to USB media, inode
+// tables, or the package VM and survives switching/removing the source drive.
+noticed room Files[] (
+ usize Buffer = 0:
+ u32 NameLength = 0:
+ u32 Bytes = 0:
+ status Stored = dead:
+
+ noticed brain Clear[] (
+  if[Buffer != 0] (Function.call(Memory:Ram:WipeAndRelease [Buffer]):) else()
+  Buffer = 0: Stored = dead: Bytes = 0: NameLength = 0:
+ )
+ noticed status Copy[u32 Index] (
+  Function.call(Storage.Clipboard:Files:Clear []):
+  u32 Length = Function.call(Storage.Explorer:App:FileSize [Index]):
+  if[Length > 4194304] (feed(dead):) else()
+  Buffer = Function.call(Memory:Ram:Allocate [256 + usize(Length)]):
+  if[Buffer == 0] (feed(dead):) else()
+  loop (
+   if[NameLength == 255] (loop.end:) else()
+   u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [Index,NameLength]):
+   if[Ch == 0] (loop.end:) else()
+   if[Ch < 32 or Ch > 126] (Function.call(Storage.Clipboard:Files:Clear []): feed(dead):) else()
+   Kernel.memory.write8(Buffer + usize(NameLength),Ch):
+   NameLength = NameLength + 1:
+  )
+  if[NameLength == 0] (Function.call(Storage.Clipboard:Files:Clear []): feed(dead):) else()
+  Kernel.memory.write8(Buffer + usize(NameLength),0):
+  u32 Read = Function.call(Storage.Explorer:App:ReadFile [Index,Buffer + 256,Length]):
+  if[Read != Length or not Function.call(Storage.Block:Io:Current [])] (
+   Function.call(Storage.Clipboard:Files:Clear []):
+   feed(dead):
+  ) else()
+  Bytes = Read: Stored = alive:
+  feed(alive):
+ )
+ noticed status Paste[] (
+  if[not Stored] (feed(dead):) else()
+  feed(Function.call(Storage.Explorer:App:Create [Buffer,NameLength,Buffer + 256,Bytes])):
+ )
+)

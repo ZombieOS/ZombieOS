@@ -1,0 +1,579 @@
+zsharp = type.script
+
+// Explicit Classic inquiry followed by an active LE scan on capable radios.
+noticed room Radio[] (
+ u32 Slot = 0:
+ u32 Dci = 0:
+ usize Ring = 0:
+ usize EventBuffer = 0:
+ usize Pending = 0:
+ u32 Attempts = 0:
+ status Answered = dead:
+ status Realtek = dead:
+ noticed status Ready[] (feed(Answered and Function.call(Drivers.Xhci:Host:SlotReady [Slot])):)
+
+ // A retained 4 KiB DMA page contains the endpoint input (0..256),
+ // reassembly (320..576), command (640..703), then 24 bounded result records.
+ usize Bytes = 0: usize Ep0 = 0: u32 CommandType = 0: u32 Iface = 0: u32 Chunk = 0:
+ u32 Filled = 0: u32 Step = 0: u32 Ticks = 0: u32 Count = 0: u32 Changed = 0: u32 Failure = 0:
+ u64 Deadline = 0: status Le = dead: status Br = alive: status SeenTransport = dead:
+ status ExtScan = dead: status Coded = dead:
+ u32 NameIndex = 0: u32 NameAttempts = 0: status NameAudioFirst = alive:
+ noticed u64 Clock[] import[zos_frame_now_us]:
+ silent brain WaitFor[u32 Next, u32 Ms] (
+  Step = Next: Ticks = 0: Deadline = Function.call(Drivers.Bluetooth:Radio:Clock []) + u64(Ms) * 1000:
+ )
+ noticed status Scanning[] (feed(Step != 0):)
+ noticed u32 Found[] (feed(Count):)
+ noticed u32 Revision[] (feed(Changed):)
+ u32 CommandCredits = 1:
+ noticed status Writable[] (feed(CommandCredits > 0):)
+ noticed brain Notify[] (Changed = Changed + 1:)
+ noticed u32 LastError[] (feed(Failure):)
+ silent usize Row[u32 Index] (feed(Bytes + 704 + usize(Index) * 80):)
+ noticed status Classic[u32 Index] (
+  if[Index >= Count] (feed(dead):) else()
+  feed((Kernel.memory.read8(Function.call(Drivers.Bluetooth:Radio:Row [Index]) + 6) % 2) != 0):
+ )
+ noticed u32 AudioKind[u32 Index] (
+  if[Index >= Count] (feed(0):) else()
+  usize R = Function.call(Drivers.Bluetooth:Radio:Row [Index]):
+  u32 Class = Kernel.memory.read32(R + 8):
+  if[(Class / 256) % 32 == 4] (
+   u32 Minor = (Class / 4) % 64:
+   if[Minor == 6] (feed(1):) else if[Minor == 1 or Minor == 2] (feed(2):) else if[Minor == 5] (feed(3):) else()
+   if[Kernel.memory.read8(R + 7) == 0] (feed(4):) else()
+  ) else()
+  feed(u32(Kernel.memory.read8(R + 7))):
+ )
+ noticed usize ResultName[u32 Index] (
+  if[Index >= Count] (feed(0):) else()
+  usize N = Function.call(Drivers.Bluetooth:Radio:Row [Index]) + 16:
+  if[Kernel.memory.read8(N) == 0] (feed(0):) else()
+  feed(N):
+ )
+ noticed u32 DeviceClass[u32 Index] (
+  if[Index >= Count] (feed(0):) else()
+  feed(Kernel.memory.read32(Function.call(Drivers.Bluetooth:Radio:Row [Index]) + 8)):
+ )
+ noticed u8 Address[u32 Index, u32 Byte] (
+  if[Index >= Count or Byte > 5] (feed(0):) else()
+  feed(Kernel.memory.read8(Function.call(Drivers.Bluetooth:Radio:Row [Index]) + usize(5 - Byte))):
+ )
+ noticed status Matches[u32 Index,u64 AddressValue] (
+  if[not Function.call(Drivers.Bluetooth:Radio:Classic [Index])] (feed(dead):) else()
+  feed(Function.call(Drivers.Bonds:Store:Address [Function.call(Drivers.Bluetooth:Radio:Row [Index])]) == AddressValue):
+ )
+ silent brain Listen[] (
+  if[Pending != 0] (feed:) else()
+  Pending = Function.call(Drivers.Usb:Queue:Push [Ring, u64(EventBuffer), Chunk, 0x424]):
+  Function.call(Drivers.Xhci:Host:Doorbell [Slot, Dci]):
+ )
+ silent brain Finish[u32 Reason] (
+  Step = 0: Failure = Reason: Changed = Changed + 1:
+  u32 I = 0: u32 ClassicTotal = 0: u32 LeTotal = 0: u32 Named = 0: u32 Wearable = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   usize R = Function.call(Drivers.Bluetooth:Radio:Row [I]):
+   if[(Kernel.memory.read8(R + 6) % 2) != 0] (ClassicTotal = ClassicTotal + 1:) else()
+   if[(Kernel.memory.read8(R + 6) / 2) != 0] (LeTotal = LeTotal + 1:) else()
+   if[Kernel.memory.read8(R + 16) != 0] (Named = Named + 1:) else()
+   u32 Audio = Function.call(Drivers.Bluetooth:Radio:AudioKind [I]):
+   if[Audio == 1 or Audio == 2] (Wearable = Wearable + 1:) else()
+   I = I + 1:
+  )
+  Kernel.serial.write("ZOS_BT_SCAN_SUMMARY classic="): Kernel.serial.number(ClassicTotal):
+  Kernel.serial.write(" le="): Kernel.serial.number(LeTotal):
+  Kernel.serial.write(" named="): Kernel.serial.number(Named):
+  Kernel.serial.write(" wearable_audio="): Kernel.serial.number(Wearable): Kernel.serial.write("\n"):
+  Kernel.serial.write("ZOS_BT_INQUIRY_DONE status="): Kernel.serial.number(Reason):
+  Kernel.serial.write(" nearby="): Kernel.serial.number(Count): Kernel.serial.write("\n"):
+ )
+ // +6 transport flags (Classic=1, LE public=2, LE random=4), +7 audio hint,
+ // +8 class, +12 name quality, +13 repetition, +14 clock offset, +16 name.
+ silent u32 Record[usize From,u8 Flags] (
+  status SavedOnly = Flags == 9: if[SavedOnly] (Flags = 1:) else()
+  u32 I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   usize R = Function.call(Drivers.Bluetooth:Radio:Row [I]):
+   if[(Kernel.memory.read8(R + 6) / 4) == (Flags / 4) and Kernel.memory.read32(R) == Kernel.memory.read32(From) and Kernel.memory.read16(R + 4) == Kernel.memory.read16(From + 4)] (
+    if[not SavedOnly] (Kernel.memory.write8(Bytes + 2672 + usize(I),0):) else()
+    Kernel.memory.write8(R + 6,Kernel.bits.or(Kernel.memory.read8(R + 6),Flags)): feed(I):
+   ) else()
+   I = I + 1:
+  )
+  if[I >= 24] (
+   if[not SavedOnly] (feed(0xffffffff):) else()
+   // An explicit scan can fill before the local adapter identity is read.
+   // Restore its bonds in place without moving any other selection.
+   u32 Protected = 24:
+   if[Function.call(Drivers.BlueLink:Peer:Active [])] (Protected = Function.call(Drivers.BlueLink:Peer:Selected []):) else()
+   loop (
+    if[I == 0] (feed(0xffffffff):) else()
+    I = I-1:
+    if[I != Protected and not Function.call(Drivers.BlueLink:Peer:Known [I])] (loop.end:) else()
+   )
+  ) else (Count = Count + 1:)
+  usize R = Function.call(Drivers.Bluetooth:Radio:Row [I]):
+  Kernel.memory.write32(R,Kernel.memory.read32(From)): Kernel.memory.write16(R + 4,Kernel.memory.read16(From + 4)):
+  Kernel.memory.write8(R + 6,Flags): Kernel.memory.write8(R + 7,0):
+  Kernel.memory.write32(R + 8,0): Kernel.memory.write32(R + 12,0): Kernel.memory.write8(R + 16,0):
+  Kernel.memory.write16(Bytes + 2624 + usize(I * 2),0):
+  Kernel.memory.write8(Bytes + 2672 + usize(I),u8(SavedOnly)):
+  Changed = Changed + 1: feed(I):
+ )
+ silent brain Label[usize R,usize Src,u32 Size,u8 Quality] (
+  if[Size == 0 or Kernel.memory.read8(Src) == 0 or Quality < Kernel.memory.read8(R + 12)] (feed:) else()
+  u32 I = 0: status Diff = Kernel.memory.read8(R + 12) != Quality:
+  loop (
+   if[I >= Size or I >= 63] (loop.end:) else()
+   u8 C = Kernel.memory.read8(Src + usize(I)): if[C == 0] (loop.end:) else()
+   if[C < 32 or C > 126] (C = 63:) else()
+   if[Kernel.memory.read8(R + 16 + usize(I)) != C] (Diff = alive:) else()
+   Kernel.memory.write8(R + 16 + usize(I),C): I = I + 1:
+  )
+  if[Kernel.memory.read8(R + 16 + usize(I)) != 0] (Diff = alive:) else()
+  Kernel.memory.write8(R + 16 + usize(I),0): Kernel.memory.write8(R + 12,Quality):
+  if[Diff] (Changed = Changed + 1:) else()
+ )
+ noticed u32 Remembered[usize BondRow] (
+  if[Bytes == 0 or BondRow == 0] (feed(0xffffffff):) else()
+  u32 I = Function.call(Drivers.Bluetooth:Radio:Record [BondRow,9]):
+  if[I >= 24] (feed(I):) else()
+  usize R = Function.call(Drivers.Bluetooth:Radio:Row [I]):
+  // An LE-advertised headset can have a GAP Appearance without a Classic
+  // Class of Device. Older bond records leave this audio hint at zero.
+  u8 Hint = Kernel.memory.read8(BondRow + 7):
+  if[Hint > 0 and Hint <= 4 and Kernel.memory.read8(R + 7) == 0] (
+   Kernel.memory.write8(R + 7,Hint): Changed = Changed + 1:
+  ) else()
+  if[Kernel.memory.read32(R + 8) == 0] (
+   Kernel.memory.write32(R + 8,Kernel.memory.read32(BondRow + 8)):
+   Kernel.memory.write8(R + 13,Kernel.memory.read8(BondRow + 13)):
+  ) else()
+  Function.call(Drivers.Bluetooth:Radio:Label [R,BondRow + 16,31,7]): feed(I):
+ )
+ noticed brain Forgotten[u32 Index] (
+  if[Index >= Count] (feed:) else()
+  if[Kernel.memory.read8(Bytes + 2672 + usize(Index)) == 0] (feed:) else()
+  u32 Last = Count - 1: usize Dst = Function.call(Drivers.Bluetooth:Radio:Row [Index]):
+  usize Src = Function.call(Drivers.Bluetooth:Radio:Row [Last]):
+  u32 J = 0: loop (
+   if[J >= 80] (loop.end:) else()
+   Kernel.memory.write32(Dst + usize(J),Kernel.memory.read32(Src + usize(J))): J = J + 4:
+  )
+  Kernel.memory.write16(Bytes + 2624 + usize(Index * 2),Kernel.memory.read16(Bytes + 2624 + usize(Last * 2))):
+  Kernel.memory.write8(Bytes + 2672 + usize(Index),Kernel.memory.read8(Bytes + 2672 + usize(Last))):
+  Count = Last: Changed = Changed + 1:
+ )
+ silent brain Advert[usize R,usize Pos,usize End] (
+  // EIR and GAP advertising data share the same length/type/value encoding.
+  u8 Hint = Kernel.memory.read8(R + 7):
+  loop (
+   if[Pos >= End] (loop.end:) else()
+   usize L = usize(Kernel.memory.read8(Pos)): if[L == 0 or L >= End - Pos] (loop.end:) else()
+   u8 Kind = Kernel.memory.read8(Pos + 1):
+   if[Kind == 1 and L >= 2 and Br and Kernel.memory.read8(R + 6) == 2] (
+    // GAP permits paging a discoverable dual-mode peer at its public LE
+    // address. A random LE address or an absent Flags field gives no BD_ADDR.
+    u8 Gap = Kernel.memory.read8(Pos + 2):
+    if[(Gap % 8) == 1 or (Gap % 8) == 2] (
+     Kernel.memory.write8(R + 6,3): Kernel.memory.write8(R + 13,2):
+     Changed = Changed + 1:
+    ) else()
+   ) else if[Kind == 8 or Kind == 9] (
+    Function.call(Drivers.Bluetooth:Radio:Label [R,Pos + 2,u32(L - 1),Kind]):
+   ) else if[Kind == 0x19 and L == 3] (
+    u16 A = Kernel.memory.read16(Pos + 2):
+    if[A == 0x0941 or A == 0x0943] (Hint = 1:) else if[A == 0x0942] (Hint = 2:) else if[A == 0x0940 and Hint == 0] (Hint = 4:) else()
+   ) else if[(Kind == 2 or Kind == 3) and Hint == 0] (
+    usize U = Pos + 2:
+    loop (
+     if[U + 1 >= Pos + 1 + L] (loop.end:) else()
+     u16 S = Kernel.memory.read16(U):
+     if[S == 0x1108 or S == 0x111e] (Hint = 2:) else if[(S == 0x110b or S == 0x1850) and Hint == 0] (Hint = 4:) else()
+     U = U + 2:
+    )
+   ) else()
+   Pos = Pos + 1 + L:
+  )
+  if[Hint != Kernel.memory.read8(R + 7)] (Kernel.memory.write8(R + 7,Hint): Changed = Changed + 1:) else()
+ )
+ silent brain Save[usize From,usize ClassAt,status Extended] (
+  u32 I = Function.call(Drivers.Bluetooth:Radio:Record [From,1]):
+  if[I >= 24] (feed:) else()
+  usize R = Function.call(Drivers.Bluetooth:Radio:Row [I]):
+  u8 Rep = Kernel.memory.read8(From + 6): if[Rep > 2] (Rep = 1:) else()
+  Kernel.memory.write8(R + 13,Rep): Kernel.memory.write16(R + 14,Kernel.bits.or(Kernel.memory.read16(ClassAt + 3),u16(0x8000))):
+  u32 Class = u32(Kernel.memory.read16(ClassAt)) + u32(Kernel.memory.read8(ClassAt + 2)) * 65536:
+  if[Class != Kernel.memory.read32(R + 8)] (Kernel.memory.write32(R + 8,Class): Changed = Changed + 1:) else()
+  if[Extended] (Function.call(Drivers.Bluetooth:Radio:Advert [R,From + 14,From + 254]):) else()
+ )
+ silent brain LowEnergy[usize E,u32 Length] (
+  if[Length < 4] (feed:) else()
+  u8 Sub = Kernel.memory.read8(E + 2): if[Sub != 2 and Sub != 13] (feed:) else()
+  usize P = E + 4: usize End = E + usize(Length): u32 Left = u32(Kernel.memory.read8(E + 3)):
+  loop (
+   if[Left == 0 or P > End] (feed:) else()
+   usize Header = 10: usize Body = P + 9: usize Addr = P + 2: u32 N = 0: u32 DataStatus = 0: u8 Sid = 0:
+   if[Sub == 13] (
+    Header = 24: if[End - P < Header] (feed:) else()
+    Body = P + 24: Addr = P + 3: N = u32(Kernel.memory.read8(P + 23)):
+    DataStatus = (u32(Kernel.memory.read16(P)) / 32) % 4: Sid = Kernel.memory.read8(P + 11) % 16:
+   ) else (
+    if[End - P < Header or Kernel.memory.read8(P) > 4] (feed:) else()
+    N = u32(Kernel.memory.read8(P + 8)): if[N > 31] (feed:) else()
+   )
+   if[usize(N) > End - P - Header] (feed:) else()
+   u8 AddressType = Kernel.memory.read8(Addr - 1):
+   if[AddressType <= 3] (
+    u8 Flags = 2: if[AddressType % 2 == 1] (Flags = 4:) else()
+    u32 Index = Function.call(Drivers.Bluetooth:Radio:Record [Addr,Flags]):
+    if[Index < 24] (
+     usize Frag = Bytes + 2624 + usize(Index * 2): u16 Mask = Kernel.bits.shiftLeft(u16(1),Sid):
+     u16 Previous = Kernel.memory.read16(Frag):
+     if[DataStatus == 1] (Kernel.memory.write16(Frag,Kernel.bits.or(Previous,Mask)):) else (
+      Kernel.memory.write16(Frag,Kernel.bits.and(Previous,Kernel.bits.not(Mask))):
+      // Continuation and truncated reports do not begin at an AD field boundary.
+      if[DataStatus == 0 and Kernel.bits.and(Previous,Mask) == 0] (
+       Function.call(Drivers.Bluetooth:Radio:Advert [Function.call(Drivers.Bluetooth:Radio:Row [Index]),Body,Body + usize(N)]):
+      ) else()
+     )
+    ) else()
+   ) else()
+   P = P + Header + usize(N): Left = Left - 1:
+  )
+ )
+ silent brain AfterInquiry[u32 Reason] (
+  if[Reason == 0] (SeenTransport = alive:) else (Failure = Reason:)
+  if[Le] (Step = 24:) else (Step = 19:)
+ )
+ silent brain Event[usize E, u32 Length] (
+  u8 Kind = Kernel.memory.read8(E):
+  if[Kind == 0x0e and Length >= 5] (CommandCredits = u32(Kernel.memory.read8(E + 2)):) else if[Kind == 0x0f and Length == 6] (
+   CommandCredits = u32(Kernel.memory.read8(E + 3)):
+  ) else()
+  if[Realtek and not Answered] (
+   if[Function.call(Drivers.RealtekBluetooth:Firmware:Event [E,Length])] (feed:) else()
+  ) else()
+  if[Function.call(Drivers.BtIncoming:Pages:Event [E,Length,Step == 0 and not Function.call(Drivers.BlueLink:Peer:Active [])])] (feed:) else()
+  Function.call(Drivers.BlueLink:Peer:Event [E,Length]):
+  if[Kind == 0x0e and Length >= 6] (
+   u32 Op = u32(Kernel.memory.read16(E + 3)): u8 Code = Kernel.memory.read8(E + 5):
+   if[Op == 0x1001 and Length == 14 and not Answered and Code == 0] (
+    Answered = alive: Changed = Changed + 1:
+    Kernel.serial.write("ZOS_BT_HCI_VERSION hci="): Kernel.serial.number(Kernel.memory.read8(E + 6)):
+    Kernel.serial.write(" manufacturer="): Kernel.serial.number(Kernel.memory.read16(E + 10)): Kernel.serial.write("\n"):
+   ) else if[Op == 0x1003 and Step == 2] (
+    if[Code == 0 and Length == 14] (
+     u8 Features = Kernel.memory.read8(E + 10): Le = (Features / 64 % 2) != 0: Br = (Features / 32 % 2) == 0:
+    ) else()
+    Step = 3:
+   ) else if[Op == 0x0c01 and Step == 4] (
+    if[Code != 0 and Le and Br] (Le = dead: Step = 3:) else if[not Br] (
+     if[Code == 0 and Le] (Step = 24:) else (Function.call(Drivers.Bluetooth:Radio:Finish [u32(Code)]):)
+    ) else if[Code == 0] (Step = 5:) else (Step = 7:)
+   ) else if[Op == 0x0c45 and Step == 6] (Step = 7:) else if[Op == 0x1002 and Step == 25] (
+    ExtScan = Code == 0 and Length == 70 and (Kernel.memory.read8(E + 43) / 32) % 4 == 3:
+    if[ExtScan] (Step = 26:) else (Step = 10:)
+   ) else if[Op == 0x2003 and Step == 27] (
+    Coded = Code == 0 and Length == 14 and (Kernel.memory.read8(E + 7) / 8) % 2 != 0: Step = 10:
+   ) else if[Op == 0x2001 and Step == 11] (
+    if[Code == 0] (Step = 12:) else (Failure = u32(Code): Step = 19:)
+   ) else if[(Op == 0x200b or Op == 0x2041) and Step == 13] (
+    if[Code == 0] (Step = 14:) else (Failure = u32(Code): Step = 19:)
+   ) else if[(Op == 0x200c or Op == 0x2042) and Step == 15] (
+    if[Code == 0] (SeenTransport = alive: Function.call(Drivers.Bluetooth:Radio:WaitFor [16,3200]):) else (Failure = u32(Code): Step = 19:)
+   ) else if[(Op == 0x200c or Op == 0x2042) and Step == 18] (
+    if[Code != 0] (Function.call(Drivers.Bluetooth:Radio:Finish [u32(Code)]):) else (Step = 19:)
+   ) else if[Op == 0x041a and Step == 23] (Step = 19:) else()
+  ) else if[Kind == 0x0f and Length == 6] (
+   u16 Op = Kernel.memory.read16(E + 4): u32 Code = u32(Kernel.memory.read8(E + 2)):
+   if[Op == 0x0401 and Step == 8] (
+    if[Code == 0] (Function.call(Drivers.Bluetooth:Radio:WaitFor [9,14000]):) else (Function.call(Drivers.Bluetooth:Radio:AfterInquiry [Code]):)
+   ) else if[Op == 0x0419 and Step == 20] (
+    if[Code == 0] (Function.call(Drivers.Bluetooth:Radio:WaitFor [21,6000]):) else (Step = 19:)
+   ) else()
+  ) else if[Kind == 7 and Length == 257 and (Step == 21 or Step == 22 or Step == 23)] (
+   usize R = Function.call(Drivers.Bluetooth:Radio:Row [NameIndex - 1]):
+   if[Kernel.memory.read32(R) == Kernel.memory.read32(E + 3) and Kernel.memory.read16(R + 4) == Kernel.memory.read16(E + 7)] (
+    if[Kernel.memory.read8(E + 2) == 0] (Function.call(Drivers.Bluetooth:Radio:Label [R,E + 9,248,10]):) else()
+    if[Step != 23] (Step = 19:) else()
+   ) else()
+  ) else if[Kind == 0x3e and Step >= 15 and Step <= 18] (
+   Function.call(Drivers.Bluetooth:Radio:LowEnergy [E,Length]):
+  ) else if[Step == 9 and Kind == 1 and Length == 3] (
+   Function.call(Drivers.Bluetooth:Radio:AfterInquiry [u32(Kernel.memory.read8(E + 2))]):
+  ) else if[Step == 9 and Kind == 0x2f and Length == 257 and Kernel.memory.read8(E + 2) == 1] (
+   Function.call(Drivers.Bluetooth:Radio:Save [E + 3,E + 11,alive]):
+  ) else if[Step == 9 and (Kind == 2 or Kind == 0x22) and Length >= 17] (
+   u32 N = u32(Kernel.memory.read8(E + 2)):
+   if[N == 0] (feed:) else()
+   if[(Length - 3) % N != 0] (feed:) else()
+   u32 Stride = (Length - 3) / N: usize Offset = 9:
+   if[Kind == 2 and Stride != 14] (feed:) else()
+   if[Kind == 0x22] (
+    if[Stride == 14] (Offset = 8:) else if[Stride != 15] (feed:) else()
+   ) else()
+   u32 I = 0:
+   loop (
+    if[I >= N] (loop.end:) else()
+    usize P = E + 3 + usize(I * Stride):
+    Function.call(Drivers.Bluetooth:Radio:Save [P,P + Offset,dead]): I = I + 1:
+   )
+  ) else()
+ )
+ noticed status Completion[u32 Id, u32 Endpoint, usize Trb, u32 Code, u32 Residual] (
+  if[Pending == 0 or Trb != Pending or Id != Slot or Endpoint != Dci] (feed(dead):) else()
+  Pending = 0:
+  if[(Code != 1 and Code != 13) or Residual > Chunk] (
+   Filled = 0:
+   if[Step != 0] (Function.call(Drivers.Bluetooth:Radio:Finish [256]):) else()
+   feed(alive):
+  ) else()
+  u32 Length = Chunk - Residual:
+  u32 I = 0: usize E = Bytes + 320:
+  loop (
+   if[I >= Length] (loop.end:) else()
+   Kernel.memory.write8(E + usize(Filled), Kernel.memory.read8(Bytes + usize(I))):
+   Kernel.memory.write8(Bytes + usize(I),0):
+   I = I + 1: Filled = Filled + 1:
+   if[Filled >= 2 and Filled == 2 + u32(Kernel.memory.read8(E + 1))] (
+    Function.call(Drivers.Bluetooth:Radio:Event [E,Filled]):
+    if[Kernel.memory.read8(E) == 0x18] (
+     u32 J = 2: loop (if[J >= Filled] (loop.end:) else() Kernel.memory.write8(E + usize(J),0): J = J + 1:)
+    ) else()
+    Filled = 0:
+    if[not Answered] (Attempts = Attempts + 1:) else()
+   ) else()
+  )
+  if[(not Answered and Attempts < 8 and Length != 0) or Function.call(Drivers.RealtekBluetooth:Firmware:Busy []) or Step != 0 or Function.call(Drivers.BlueLink:Peer:Active []) or Function.call(Drivers.BtIncoming:Pages:Listening [])] (Function.call(Drivers.Bluetooth:Radio:Listen []):) else()
+  feed(alive):
+ )
+ noticed status Discover[] (
+  if[not Function.call(Drivers.Bluetooth:Radio:Ready []) or Step != 0 or Function.call(Drivers.BlueLink:Peer:Active [])] (feed(dead):) else()
+  Function.call(Drivers.BlueLink:Peer:Reset []): Count = 0: Step = 1: Ticks = 0: Failure = 0: Changed = Changed + 1:
+  u64 Local = Function.call(Drivers.BlueLink:Peer:Adapter []):
+  if[Local != 0] (
+   u32 B = 0: loop (
+    if[B >= 6] (loop.end:) else()
+    usize R = Function.call(Drivers.Bonds:Store:Entry [B]):
+    if[R != 0] (
+     if[Function.call(Drivers.Bonds:Store:Address [R+64]) == Local] (Function.call(Drivers.Bluetooth:Radio:Remembered [R]):) else()
+    ) else()
+    B = B+1:
+   )
+  ) else()
+  Br = alive: Le = dead: SeenTransport = dead: NameIndex = 0: NameAttempts = 0: NameAudioFirst = alive:
+  ExtScan = dead: Coded = dead:
+  Kernel.serial.write("ZOS_BT_INQUIRY_START\n"):
+  feed(alive):
+ )
+ noticed brain Connect[u32 Index] (
+  if[not Function.call(Drivers.Bluetooth:Radio:Classic [Index]) or Step != 0 or not Function.call(Drivers.Bluetooth:Radio:Ready [])] (feed:) else()
+  Function.call(Drivers.BlueLink:Peer:Start [Index,Function.call(Drivers.Bluetooth:Radio:Row [Index]),Bytes + 2704]):
+ )
+ noticed status Send[u32 Op, usize P, u32 Length] (
+  if[Slot == 0 or CommandCredits == 0 or Length > 61] (feed(dead):) else()
+  usize C = Bytes + 640: u32 I = 0:
+  Kernel.memory.write16(C,u16(Op)): Kernel.memory.write8(C + 2,u8(Length)):
+  loop (
+   if[I >= Length] (loop.end:) else()
+   Kernel.memory.write8(C + 3 + usize(I),Kernel.memory.read8(P + usize(I))): I = I + 1:
+  )
+  Function.call(Drivers.Bluetooth:Radio:Listen []):
+  CommandCredits = CommandCredits - 1:
+  status Sent = Function.call(Drivers.Usb:Devices:RadioCommand [Slot,Ep0,CommandType,Iface,EventBuffer + 640,Length + 3]):
+  if[Op == 0x040b] (
+   u32 J = 0: loop (if[J >= Length] (loop.end:) else() Kernel.memory.write8(C + 3 + usize(J),0): J = J + 1:)
+  ) else()
+  feed(Sent):
+ )
+ noticed brain Poll[] (
+  if[Function.call(Drivers.RealtekBluetooth:Firmware:Busy [])] (
+   // The last 512 bytes of the DMA page are disjoint from inquiry and pairing.
+   u32 Size = Function.call(Drivers.RealtekBluetooth:Firmware:Next [Bytes + 3584,CommandCredits != 0]):
+   if[Size != 0] (
+    Function.call(Drivers.Bluetooth:Radio:Listen []):
+    CommandCredits = CommandCredits - 1:
+    if[not Function.call(Drivers.Usb:Devices:RadioCommand [Slot,Ep0,CommandType,Iface,EventBuffer + 3584,Size])] (
+     Function.call(Drivers.RealtekBluetooth:Firmware:Fail []):
+    ) else()
+   ) else()
+   feed:
+  ) else()
+  if[Function.call(Drivers.Bluetooth:Radio:Ready [])] (
+   if[Function.call(Drivers.BtIncoming:Pages:Poll [Bytes+2704,Step == 0 and not Function.call(Drivers.BlueLink:Peer:Active [])])] (feed:) else()
+  ) else()
+  Function.call(Drivers.BlueLink:Peer:Poll []):
+  if[Step == 0] (
+   if[Function.call(Drivers.Bluetooth:Radio:Ready [])] (Function.call(Drivers.BlueLink:Peer:Idle [Bytes + 2704]):) else()
+   feed:
+  ) else()
+  if[not Function.call(Drivers.Bluetooth:Radio:Ready [])] (Function.call(Drivers.Bluetooth:Radio:Finish [256]): feed:) else()
+  Ticks = Ticks + 1: u64 Now = Function.call(Drivers.Bluetooth:Radio:Clock []):
+  // Commands and asynchronous results have separate deadlines. Legacy LE scan
+  // has no controller timeout and must be explicitly disabled before pairing.
+  if[Step == 16] (
+   if[(Now != 0 and Now >= Deadline) or (Now == 0 and Ticks >= 200)] (Step = 17:) else (feed:)
+  ) else if[Step == 21] (
+   if[(Now != 0 and Now >= Deadline) or (Now == 0 and Ticks >= 400)] (Step = 22:) else (feed:)
+  ) else if[Step == 2 or Step == 4 or Step == 6 or Step == 8 or Step == 9 or Step == 11 or Step == 13 or Step == 15 or Step == 18 or Step == 20 or Step == 23 or Step == 25 or Step == 27] (
+   if[(Now != 0 and Now >= Deadline) or (Now == 0 and Ticks >= 1024)] (Function.call(Drivers.Bluetooth:Radio:Finish [256]):) else()
+   feed:
+  ) else()
+  if[CommandCredits == 0] (feed:) else()
+  usize C = Bytes + 640: u32 Op = 0: u32 L = 0: u32 Next = 0:
+  if[Step == 1] (Op = 0x1003: Next = 2:) else if[Step == 3] (
+   Op = 0x0c01: L = 8: Next = 4:
+   Kernel.memory.write32(C + 3,0xffffffff):
+   u32 Upper = 0x00005fff: if[Le] (Upper = Upper + 0x20000000:) else()
+   Kernel.memory.write32(C + 7,Upper):
+  ) else if[Step == 5] (Op = 0x0c45: L = 1: Next = 6: Kernel.memory.write8(C + 3,2):) else if[Step == 7] (
+   Op = 0x0401: L = 5: Next = 8: Kernel.memory.write32(C + 3,0x089e8b33): Kernel.memory.write8(C + 7,0):
+  ) else if[Step == 24] (Op = 0x1002: Next = 25:) else if[Step == 26] (Op = 0x2003: Next = 27:) else if[Step == 10] (
+   Op = 0x2001: L = 8: Next = 11: Kernel.memory.write32(C + 3,2): Kernel.memory.write32(C + 7,0):
+   if[ExtScan] (Kernel.memory.write32(C + 3,0x1002):) else()
+  ) else if[Step == 12] (
+   Op = 0x200b: L = 7: Next = 13: Kernel.memory.write8(C + 3,1):
+   Kernel.memory.write16(C + 4,48): Kernel.memory.write16(C + 6,32):
+   Kernel.memory.write16(C + 8,0):
+   if[ExtScan] (
+    Op = 0x2041: L = 8: Kernel.memory.write16(C + 3,0): Kernel.memory.write8(C + 5,1):
+    Kernel.memory.write8(C + 6,1): Kernel.memory.write16(C + 7,48): Kernel.memory.write16(C + 9,32):
+    if[Coded] (
+     Kernel.memory.write8(C + 5,5): Kernel.memory.write8(C + 11,1):
+     Kernel.memory.write16(C + 12,48): Kernel.memory.write16(C + 14,32): L = 13:
+    ) else()
+   ) else()
+  ) else if[Step == 14 or Step == 17] (
+   Op = 0x200c: L = 2: Next = 18: Kernel.memory.write16(C + 3,0):
+   if[Step == 14] (Next = 15: Kernel.memory.write16(C + 3,0x0101):) else()
+   if[ExtScan] (Op = 0x2042: L = 6: Kernel.memory.write32(C + 5,0):) else()
+  ) else if[Step == 19] (
+   // Active LE scan responses can already have supplied a name for a public
+   // dual-mode address. Spend the bounded name budget on audio peers first.
+   loop (
+    if[NameIndex >= Count and NameAudioFirst] (NameIndex = 0: NameAudioFirst = dead:) else()
+    if[NameIndex >= Count or NameAttempts >= 3] (
+     if[SeenTransport] (Failure = 0:) else()
+     Function.call(Drivers.Bluetooth:Radio:Finish [Failure]): feed:
+    ) else()
+    usize R = Function.call(Drivers.Bluetooth:Radio:Row [NameIndex]):
+    status Audio = Function.call(Drivers.Bluetooth:Radio:AudioKind [NameIndex]) != 0: NameIndex = NameIndex + 1:
+    if[Audio == NameAudioFirst and (Kernel.memory.read8(R + 6) % 2) != 0 and Kernel.memory.read8(R + 12) < 9 and Kernel.memory.read8(Bytes + 2672 + usize(NameIndex-1)) == 0] (
+     Kernel.memory.write32(C + 3,Kernel.memory.read32(R)): Kernel.memory.write16(C + 7,Kernel.memory.read16(R + 4)):
+     Kernel.memory.write8(C + 9,Kernel.memory.read8(R + 13)): Kernel.memory.write8(C + 10,0):
+     Kernel.memory.write16(C + 11,Kernel.memory.read16(R + 14)):
+     NameAttempts = NameAttempts + 1: Op = 0x0419: L = 10: Next = 20: loop.end:
+    ) else()
+   )
+  ) else if[Step == 22] (
+   usize R = Function.call(Drivers.Bluetooth:Radio:Row [NameIndex - 1]):
+   Op = 0x041a: L = 6: Next = 23: Kernel.memory.write32(C + 3,Kernel.memory.read32(R)):
+   Kernel.memory.write16(C + 7,Kernel.memory.read16(R + 4)):
+  ) else (feed:)
+  Kernel.memory.write16(C,u16(Op)): Kernel.memory.write8(C + 2,u8(L)):
+  Function.call(Drivers.Bluetooth:Radio:WaitFor [Next,4000]):
+  Function.call(Drivers.Bluetooth:Radio:Listen []): CommandCredits = CommandCredits - 1:
+  if[not Function.call(Drivers.Usb:Devices:RadioCommand [Slot,Ep0,CommandType,Iface,EventBuffer + 640,L + 3])] (
+   Function.call(Drivers.Bluetooth:Radio:Finish [256]):
+  ) else()
+ )
+ // These devices use ordinary device-recipient HCI commands but lack the
+ // standard interface class. Match their primary HCI endpoint layout too.
+ noticed status LegacyUsb[u32 Id] (
+  feed(Id == 0x0a5c21e1 or Id == 0x04bf030a or Id == 0x044e3001 or
+       Id == 0x044e3002 or Id == 0x0bdb1002 or Id == 0x0e8d763f):
+ )
+ silent status PrimaryEndpoints[usize P, usize End, u32 Speed] (
+  if[Kernel.memory.read8(P + 2) != 0 or Kernel.memory.read8(P + 4) != 3] (feed(dead):) else()
+  u32 Events = 0: u32 BulkIn = 0: u32 BulkOut = 0: P = P + usize(Kernel.memory.read8(P)):
+  loop (
+   if[P >= End] (loop.end:) else()
+   if[End - P < 2] (feed(dead):) else()
+   usize L = usize(Kernel.memory.read8(P)): u8 Type = Kernel.memory.read8(P + 1):
+   if[L < 2 or L > End - P] (feed(dead):) else()
+   if[Type == 4] (loop.end:) else if[Type == 5] (
+    if[L < 7] (feed(dead):) else()
+    u32 A = u32(Kernel.memory.read8(P + 2)): u8 Kind = Kernel.memory.read8(P + 3):
+    u32 M = u32(Kernel.memory.read16(P + 4)):
+    if[Kind == 3 and A > 128 and A < 144 and Events == 0] (Events = A:) else if[Kind == 2] (
+     if[Speed == 3 and M != 512] (feed(dead):) else()
+     if[Speed == 1 and M != 8 and M != 16 and M != 32 and M != 64] (feed(dead):) else()
+     if[A > 128 and A < 144 and BulkIn == 0] (BulkIn = A:) else if[A > 0 and A < 16 and BulkOut == 0] (BulkOut = A:) else (feed(dead):)
+    ) else (feed(dead):)
+   ) else()
+   P = P + L:
+  )
+  feed(Events != 0 and BulkIn != 0 and BulkOut != 0 and Events != BulkIn):
+ )
+ noticed status Attach[u32 Id, u32 Speed, status DeviceClass, u32 UsbId] (
+  if[Slot != 0 or (Speed != 1 and Speed != 3)] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:Descriptor [2, 9])] (feed(dead):) else()
+  usize B = Function.call(Drivers.Usb:Devices:DescriptorBuffer []):
+  u32 Size = u32(Kernel.memory.read8(B + 2)) + u32(Kernel.memory.read8(B + 3)) * 256:
+  if[Size < 9 or Size > 4096 or not Function.call(Drivers.Usb:Devices:Descriptor [2, Size])] (feed(dead):) else()
+  u32 Config = u32(Kernel.memory.read8(B + 5)):
+  if[Kernel.memory.read8(B) != 9 or Kernel.memory.read8(B + 1) != 2 or Config == 0] (feed(dead):) else()
+  u32 Offset = 9: status Hci = dead: u32 Interface = 0:
+  status Legacy = Function.call(Drivers.Bluetooth:Radio:LegacyUsb [UsbId]):
+  loop (
+   if[Offset >= Size] (loop.end:) else()
+   if[Size - Offset < 2] (feed(dead):) else()
+   usize P = B + usize(Offset):
+   u32 Len = u32(Kernel.memory.read8(P)):
+   if[Len < 2 or Len > Size - Offset] (feed(dead):) else()
+   u8 Type = Kernel.memory.read8(P + 1):
+   if[Type == 4] (
+    if[Len < 9] (feed(dead):) else()
+    Interface = u32(Kernel.memory.read8(P + 2)):
+    Hci = Kernel.memory.read8(P + 3) == 0 and Kernel.memory.read8(P + 5) == 0xe0 and
+          Kernel.memory.read8(P + 6) == 1 and Kernel.memory.read8(P + 7) == 1:
+    if[not Hci and (DeviceClass or Legacy) and Kernel.memory.read8(P + 3) == 0 and Interface == 0 and
+       (Kernel.memory.read8(P + 5) == 0xff or Kernel.memory.read8(P + 5) == 0)] (
+     Hci = Function.call(Drivers.Bluetooth:Radio:PrimaryEndpoints [P,B + usize(Size),Speed]):
+    ) else()
+   ) else if[Hci and Type == 5] (
+    if[Len < 7] (feed(dead):) else()
+    u32 Address = u32(Kernel.memory.read8(P + 2)):
+    u32 Packet = u32(Kernel.memory.read8(P + 4)) + u32(Kernel.memory.read8(P + 5)) * 256:
+    u32 Limit = 64: if[Speed == 3] (Limit = 1024:) else()
+    if[Address >= 0x81 and Address <= 0x8f and Kernel.memory.read8(P + 3) == 3 and Packet > 0 and Packet <= Limit] (
+     u32 Interval = Function.call(Drivers.Hid:Keyboard:Interval [Speed, u32(Kernel.memory.read8(P + 6))]):
+     if[Interval > 15] (feed(dead):) else()
+     Ring = Function.call(Drivers.Usb:Devices:BluetoothRing []):
+     EventBuffer = Function.call(Drivers.Usb:Devices:BluetoothBuffer []):
+     Dci = (Address - 128) * 2 + 1:
+     if[Ring == 0 or EventBuffer == 0] (feed(dead):) else()
+     if[not Function.call(Drivers.Usb:Devices:ConfigureInterrupt [Dci, Packet, Interval, Ring])] (feed(dead):) else()
+     if[not Function.call(Drivers.Usb:Devices:Control [0, 9, Config, 0, 0])] (feed(dead):) else()
+     u32 RadioIface = Interface:
+     u32 RequestType = 0x21:
+     if[DeviceClass or (Legacy and Interface == 0)] (RequestType = 0x20: Interface = 0:) else()
+     // HCI command 0x1001 with no parameters. Legacy USB has no H4 prefix.
+     if[not Function.call(Drivers.Usb:Devices:ControlOut3 [RequestType, 0, 0, Interface, 0x001001])] (feed(dead):) else()
+     Slot = Id: Answered = dead: Attempts = 0: Filled = 0: Step = 0: Count = 0: Failure = 0:
+     Realtek = Function.call(Drivers.RealtekBluetooth:Firmware:Supports [UsbId]): CommandCredits = 0:
+     Function.call(Drivers.RealtekBluetooth:Firmware:Reset [UsbId]):
+     Bytes = Function.call(Memory:Dma:Virtual [EventBuffer]):
+     Function.call(Drivers.BtIncoming:Pages:Bind [Bytes+3008]):
+     Ep0 = Function.call(Drivers.Usb:Devices:ActiveControlRing []): CommandType = RequestType: Iface = Interface:
+     Function.call(Drivers.BtAcl:Media:Attach [Id,Speed,RadioIface,B,Size]):
+     Chunk = Packet: if[Chunk > 257] (Chunk = 257:) else()
+     Function.call(Drivers.Bluetooth:Radio:Listen []):
+     Kernel.serial.write("ZOS_BT_HCI_VERSION_REQUEST\n"):
+     feed(alive):
+    ) else()
+   ) else()
+   Offset = Offset + Len:
+  )
+  feed(dead):
+ )
+ noticed brain Detach[u32 Id] (
+  if[Slot == Id] (Realtek = dead: Function.call(Drivers.RealtekBluetooth:Firmware:Reset [0]): Function.call(Drivers.BtIncoming:Pages:Bind [0]):) else()
+  Function.call(Drivers.BtAcl:Media:Detach [Id]):
+  if[Slot == Id] (Function.call(Drivers.BlueLink:Peer:Detach []): Slot = 0: Pending = 0: Answered = dead: Step = 0: Count = 0: Failure = 0: Changed = Changed + 1:) else()
+ )
+)

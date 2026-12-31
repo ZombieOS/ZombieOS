@@ -1,0 +1,253 @@
+zsharp = type.script:window
+
+noticed Window Main[] (
+ import ZSharp.Window.*():
+ import zos_notesos.Actions():
+
+ noticed design Design[] (
+  title: "Untitled - NotesOS":
+  width: 720px:
+  height: 424px:
+  scalable: alive:
+  background: #243139:
+ )
+
+ noticed container FileMenu[] (
+  visible: dead:
+  width: 174px:
+  height: 134px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 10px:
+  locationY: 37px:
+  noticed button NewNote[] (
+   text: "New":
+   width: 166px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 6px:
+   Click[left: [Actions:Document:New]: right: []:]:
+  )
+  noticed button OpenNote[] (
+   text: "Open...":
+   width: 166px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 38px:
+   Click[left: [Actions:Document:ChooseOpen]: right: []:]:
+  )
+  noticed button SaveNote[] (
+   text: "Save":
+   width: 166px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 70px:
+   Click[left: [Actions:Document:Save]: right: []:]:
+  )
+  noticed button SaveCopy[] (
+   text: "Save as...":
+   width: 166px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 102px:
+   Click[left: [Actions:Document:SaveAs]: right: []:]:
+  )
+ )
+
+ noticed container EditMenu[] (
+  visible: dead:
+  width: 188px:
+  height: 102px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 55px:
+  locationY: 37px:
+  noticed button RevertNote[] (
+   text: "Revert to saved":
+   width: 180px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 6px:
+   Click[left: [Actions:Document:Revert]: right: []:]:
+  )
+  noticed button RestoreNote[] (
+   text: "Restore previous text":
+   width: 180px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 38px:
+   Click[left: [Actions:Document:Restore]: right: []:]:
+  )
+  noticed button ClearNote[] (
+   text: "Clear document":
+   width: 180px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 70px:
+   Click[left: [Actions:Document:Clear]: right: []:]:
+  )
+ )
+
+ noticed container ViewMenu[] (
+  visible: dead:
+  width: 188px:
+  height: 70px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 111px:
+  locationY: 37px:
+  noticed button Statistics[] (
+   text: "Document statistics":
+   width: 180px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 6px:
+   Click[left: [Actions:Document:Statistics]: right: []:]:
+  )
+  noticed button StatusToggle[] (
+   text: "Hide status bar":
+   width: 180px:
+   height: 30px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 4px:
+   locationY: 38px:
+   Click[left: [Actions:Document:ToggleStatus]: right: []:]:
+  )
+ )
+
+ noticed textInput Body[] (
+  type: text:
+  multiline: alive:
+  wrap: alive:
+  display: "":
+  contents: []:
+  fontSize: 16px:
+  maxLength: 1048576:
+  width: 704px:
+  height: 354px:
+  locationX: 0px:
+  locationY: -4px:
+ )
+
+ noticed button FileTab[] (
+  text: "File":
+  width: 46px:
+  height: 28px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 10px:
+  locationY: 6px:
+  Click[left: [Actions:Document:ShowFile]: right: []:]:
+ )
+
+ noticed button EditTab[] (
+  text: "Edit":
+  width: 48px:
+  height: 28px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 59px:
+  locationY: 6px:
+  Click[left: [Actions:Document:ShowEdit]: right: []:]:
+ )
+
+ noticed button ViewTab[] (
+  text: "View":
+  width: 50px:
+  height: 28px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 111px:
+  locationY: 6px:
+  Click[left: [Actions:Document:ShowView]: right: []:]:
+ )
+
+ noticed container StatusBar[] (
+  width: 704px:
+  height: 27px:
+  anchorX: left:
+  anchorY: bottom:
+  locationX: 0px:
+  locationY: 2px:
+  noticed text Message[] (
+   content: "Plain text":
+   color: #BAD0D2:
+   width: 500px:
+   height: 24px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 16px:
+   locationY: 1px:
+  )
+  noticed text Position[] (
+   content: "":
+   color: #BAD0D2:
+   width: 170px:
+   height: 24px:
+   anchorX: right:
+   anchorY: top:
+   locationX: 16px:
+   locationY: 1px:
+  )
+ )
+
+ noticed container FilePrompt[] (
+  visible: dead:
+  width: 330px:
+  height: 28px:
+  anchorX: left:
+  anchorY: top:
+  locationX: 244px:
+  locationY: 6px:
+  noticed textInput Name[] (
+   type: text:
+   display: "File name":
+   contents: []:
+   maxLength: 255:
+   width: 200px:
+   height: 28px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 10px:
+   locationY: 0px:
+   Submit[Actions:Document:Submit]:
+  )
+  noticed button Apply[] (
+   text: "OK":
+   width: 42px:
+   height: 28px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 215px:
+   locationY: 0px:
+   Click[left: [Actions:Document:Submit]: right: []:]:
+  )
+  noticed button CancelPrompt[] (
+   text: "Cancel":
+   width: 60px:
+   height: 28px:
+   anchorX: left:
+   anchorY: top:
+   locationX: 268px:
+   locationY: 0px:
+   Click[left: [Actions:Document:Cancel]: right: []:]:
+  )
+ )
+)

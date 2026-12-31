@@ -1,0 +1,12 @@
+filename=Main.Name.contents
+open=Actions:Document:Submit
+escape=Actions:Document:Cancel
+ctrl-n=Actions:Document:New
+ctrl-o=Actions:Document:ChooseOpen
+ctrl-s=Actions:Document:Save
+ctrl-shift-s=Actions:Document:SaveAs
+menus=Main.FileMenu,Main.EditMenu,Main.ViewMenu
+dismiss=Actions:Document:Dismiss
+metrics=Main.Body.contents
+change=Actions:Document:UpdatePosition
+baseline=Actions:Document:Saved

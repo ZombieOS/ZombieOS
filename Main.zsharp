@@ -1,0 +1,933 @@
+zsharp = type.script
+
+noticed room Kernel[] (
+ // 0 desktop, 1..4 Ball Drop, 5 Devices, 6 File Explorer, 7 Z# program, 8 Task Manager.
+ u8 State = 0:
+ u8 Selected = 2:
+ u8 PaintId:
+ u8 GameState = 1:
+ u32 FilesRevision:
+ u32 FilesWriteRevision:
+ status PackageEnterHeld = dead:
+ status LoginHeld = alive:
+ status ShowStart = dead:
+ u8 MenuFocus = 0:
+ u8 Level = 1:
+ u64 Frames = 0:
+ i32 PlayerX = 1920:
+ i32 PlayerY = 7200:
+ i32 PlayerVX = 0:
+ i32 PlayerVY = 0:
+ i32 BallX = 6080:
+ i32 BallY = 7616:
+ i32 BallVX = 0:
+ i32 BallVY = 0:
+ i32 Hole = 700:
+ status Grounded = alive:
+ status BallInGoal = dead:
+ status PreviousEnter = dead:
+ status PreviousRetry = dead:
+ status PreviousEscape = dead:
+ status PreviousJump = dead:
+ status PreviousDebug = dead:
+
+ // All physics coordinates use 1/16-pixel units. Drawing helpers clip before
+ // converting signed world coordinates to unsigned framebuffer coordinates.
+ noticed brain Fill[i32 X, i32 Y, i32 Width, i32 Height, u32 Color] (
+  if[X < 0] (Width = Width + X: X = 0:) else()
+  if[Y < 0] (Height = Height + Y: Y = 0:) else()
+  if[X + Width > 960] (Width = 960 - X:) else()
+  if[Y + Height > 600] (Height = 600 - Y:) else()
+  if[Width > 0 and Height > 0 and X < 960 and Y < 600] (
+   Kernel.graphics.rectangle(usize(X), usize(Y), usize(Width), usize(Height), Color):
+  ) else()
+ )
+
+ noticed brain Patch[i32 X, i32 Y, i32 Width, i32 Height, i32 RX, i32 RY, i32 RW, i32 RH, u32 Color] (
+  i32 Right = X + Width:
+  i32 Bottom = Y + Height:
+  if[X < RX] (X = RX:) else()
+  if[Y < RY] (Y = RY:) else()
+  if[Right > RX + RW] (Right = RX + RW:) else()
+  if[Bottom > RY + RH] (Bottom = RY + RH:) else()
+  Function.call(Main:Kernel:Fill [X, Y, Right - X, Bottom - Y, Color]):
+ )
+
+ // Restore only pieces of the static scenery covered by a previous actor.
+ noticed brain Restore[i32 X, i32 Y, i32 Width, i32 Height] (
+  Function.call(Main:Kernel:Fill [X, Y, Width, Height, 0x0d1a12]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, 0, 490, Hole, 110, 0x1d3524]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 104, 490, 856 - Hole, 110, 0x1d3524]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, 0, 490, Hole, 5, 0x6db769]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 104, 490, 856 - Hole, 5, 0x6db769]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole, 495, 3, 105, 0xd9b54a]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 101, 495, 3, 105, 0xd9b54a]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 43, 550, 18, 5, 0xd9b54a]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 47, 555, 10, 5, 0xd9b54a]):
+  Function.call(Main:Kernel:Patch [X, Y, Width, Height, Hole + 50, 560, 4, 5, 0xd9b54a]):
+  if[Level == 2] (
+   Function.call(Main:Kernel:Patch [X, Y, Width, Height, 385, 382, 170, 18, 0x2c4933]):
+   Function.call(Main:Kernel:Patch [X, Y, Width, Height, 385, 382, 170, 4, 0x8bce82]):
+  ) else()
+  if[Level == 3] (
+   Function.call(Main:Kernel:Patch [X, Y, Width, Height, 280, 388, 200, 18, 0x2c4933]):
+   Function.call(Main:Kernel:Patch [X, Y, Width, Height, 280, 388, 200, 4, 0x8bce82]):
+  ) else()
+ )
+
+ // Keep game physics and art on their original logical canvas. Only the
+ // finished playfield scales when the window moves or changes size.
+ silent brain ShowGame[] (
+  usize X = Function.call(Desktop:Shell:WindowX []) + 1:
+  usize Y = Function.call(Desktop:Shell:WindowY []) + 38:
+  usize W = Function.call(Desktop:Shell:WindowWidth []) - 2:
+  usize H = Function.call(Desktop:Shell:WindowHeight []) - 39:
+  usize DrawW = W:
+  if[DrawW > H * 960 / 600] (DrawW = H * 960 / 600:) else()
+  usize DrawH = DrawW * 600 / 960:
+  Function.call(Compositor:Canvas:BlitGame [X + (W - DrawW) / 2, Y + (H - DrawH) / 2, DrawW, DrawH]):
+ )
+
+ noticed brain DrawShell[] (
+  Function.call(Compositor:Canvas:Full []):
+  Function.call(Desktop:Shell:Frame [1]):
+  Kernel.graphics.rectangle(Function.call(Desktop:Shell:WindowX []) + 1, Function.call(Desktop:Shell:WindowY []) + 38,
+   Function.call(Desktop:Shell:WindowWidth []) - 2, Function.call(Desktop:Shell:WindowHeight []) - 39, 0x0a150e):
+  Function.call(Compositor:Canvas:Game []):
+  Function.call(Main:Kernel:Fill [0, 0, 960, 600, 0x0d1a12]):
+  Function.call(Main:Kernel:Fill [0, 0, 960, 68, 0x162b1c]):
+  Function.call(Main:Kernel:Fill [0, 0, 5, 68, 0xa9fa69]):
+  Kernel.graphics.text(22, 14, "BALL DROP", 0xedf8e9, 2):
+  Kernel.graphics.text(24, 46, "A/D OR ARROWS: MOVE   SPACE/W/UP: JUMP   R: RETRY   ESC: DESKTOP", 0xa2b7a6, 1):
+  Kernel.graphics.text(774, 16, "LEVEL", 0xa2b7a6, 1):
+  Kernel.graphics.number(830, 12, u64(Level), 0xffd86a, 2):
+  Kernel.graphics.text(864, 16, "/ 3", 0xa2b7a6, 1):
+  if[Level == 1] (
+   Kernel.graphics.text(24, 90, "01  FIRST PUSH", 0xa2b7a6, 1):
+   Kernel.graphics.text(24, 110, "Push right. Drop the ball, keep your footing.", 0x9bb4a0, 1):
+  ) else()
+  if[Level == 2] (
+   Kernel.graphics.text(24, 90, "02  OTHER WAY", 0xa2b7a6, 1):
+   Kernel.graphics.text(24, 110, "This time the drop zone is to your left.", 0x9bb4a0, 1):
+  ) else()
+  if[Level == 3] (
+   Kernel.graphics.text(24, 90, "03  LITTLE LEAP", 0xa2b7a6, 1):
+   Kernel.graphics.text(24, 110, "Jump onto the ledge. Roll the ball off to the right.", 0x9bb4a0, 1):
+  ) else()
+  Function.call(Main:Kernel:Restore [0, 170, 960, 430]):
+  Function.call(Compositor:Canvas:Full []):
+ )
+
+ noticed brain DrawActors[] (
+  Function.call(Compositor:Canvas:Game []):
+  i32 X = PlayerX / 16:
+  i32 Y = PlayerY / 16:
+  Function.call(Main:Kernel:Fill [X, Y, 28, 40, 0x376c39]):
+  Function.call(Main:Kernel:Fill [X + 2, Y + 2, 24, 36, 0xa9fa69]):
+  Function.call(Main:Kernel:Fill [X + 7, Y + 10, 4, 5, 0x142619]):
+  Function.call(Main:Kernel:Fill [X + 18, Y + 10, 4, 5, 0x142619]):
+  Function.call(Main:Kernel:Fill [X + 9, Y + 24, 10, 3, 0x5a965a]):
+  i32 BX = BallX / 16:
+  i32 BY = BallY / 16:
+  if[BX >= 14 and BX < 946 and BY >= 14 and BY < 586] (
+   Kernel.graphics.circle(usize(BX), usize(BY), 14, 0xffd45e):
+   Kernel.graphics.circle(usize(BX - 4), usize(BY - 5), 4, 0xffefb1):
+  ) else()
+  Function.call(Main:Kernel:ShowGame []):
+ )
+
+ noticed brain ConfigureLevel[] (
+  Hole = 700:
+  PlayerX = 120 * 16:
+  PlayerY = 450 * 16:
+  BallX = 380 * 16:
+  BallY = 476 * 16:
+  if[Level == 2] (
+   Hole = 200:
+   PlayerX = 760 * 16:
+   BallX = 560 * 16:
+  ) else()
+  if[Level == 3] (
+   PlayerX = 160 * 16:
+   BallX = 420 * 16:
+   BallY = 374 * 16:
+  ) else()
+  PlayerVX = 0:
+  PlayerVY = 0:
+  BallVX = 0:
+  BallVY = 0:
+  Grounded = alive:
+  BallInGoal = dead:
+ )
+
+ noticed u8 Painting[] (feed(PaintId):)
+
+ // Each view renders against the window currently being painted. Restore the
+ // focused context after a stack redraw so input reaches only its owner.
+ silent brain BindWindow[u8 Id] (
+  PaintId = Id:
+  if[Id == 0] (State = 0: feed:) else()
+  usize X = Function.call(Windows:Stack:X [Id]):
+  usize Y = Function.call(Windows:Stack:Y [Id]):
+  usize W = Function.call(Windows:Stack:Width [Id]):
+  usize H = Function.call(Windows:Stack:Height [Id]):
+  Function.call(Desktop:Shell:Bounds [X,Y,W,H]):
+  if[Id == 1] (State = GameState:) else if[Id == 2] (State = 5:) else if[Id == 3] (State = 6:) else if[Id == 12] (State = 8:) else if[Id == 14] (State = 10:) else (
+   State = 7:
+   Function.call(Apps:Runtime:Select [Id - 4]):
+   Function.call(Apps:Runtime:SetBounds [X,Y,W,H]):
+  )
+ )
+ silent brain Paint[u8 Id] (
+  Function.call(Main:Kernel:BindWindow [Id]):
+  Function.call(Compositor:Canvas:Clip [Function.call(Desktop:Shell:WindowX []),Function.call(Desktop:Shell:WindowY []),Function.call(Desktop:Shell:WindowWidth []),Function.call(Desktop:Shell:WindowHeight [])]):
+  if[State == 5] (Function.call(Desktop:Shell:Devices []):) else if[State == 6] (
+   if[FilesWriteRevision != Function.call(Storage.Explorer:App:WriteRevision [])] (
+    FilesWriteRevision = Function.call(Storage.Explorer:App:WriteRevision []):
+    Function.call(Desktop:Shell:FolderReady []):
+   ) else (Function.call(Desktop:Shell:DrawFiles []):)
+  ) else if[State == 7] (
+   Function.call(Desktop:Shell:Frame [7]):
+   Function.call(Apps:Runtime:Draw []):
+  ) else if[State == 8] (
+   Function.call(Desktop:Shell:Frame [8]):
+   Function.call(TaskManager:Monitor:Draw [Function.call(Desktop:Shell:WindowX []),Function.call(Desktop:Shell:WindowY []),Function.call(Desktop:Shell:WindowWidth []),Function.call(Desktop:Shell:WindowHeight [])]):
+  ) else if[State == 10] (
+   Function.call(Desktop:Shell:Frame [State]):
+   usize X = Function.call(Desktop:Shell:WindowX []):
+   usize Y = Function.call(Desktop:Shell:WindowY []):
+   usize W = Function.call(Desktop:Shell:WindowWidth []):
+   usize H = Function.call(Desktop:Shell:WindowHeight []):
+   Function.call(Camera:Preview:Draw [X + 1,Y + 38,W - 2,H - 39]):
+  ) else if[State == 1] (
+   Function.call(Main:Kernel:DrawShell []):
+   Function.call(Main:Kernel:DrawActors []):
+  ) else (Function.call(Main:Kernel:DrawOutcome []):)
+  Function.call(Compositor:Canvas:Full []):
+ )
+ noticed brain RedrawView[] (
+  Function.call(Compositor:Canvas:Full []):
+  Function.call(Desktop:Shell:Selection [Selected]):
+  u8 I = 0:
+  loop (
+   if[I >= Function.call(Windows:Stack:Total [])] (loop.end:) else()
+   u8 Id = Function.call(Windows:Stack:At [I]):
+   if[Function.call(Windows:Stack:Shown [Id])] (Function.call(Main:Kernel:Paint [Id]):) else()
+   I = I + 1:
+  )
+  Function.call(Main:Kernel:BindWindow [Function.call(Windows:Stack:Focused [])]):
+  if[ShowStart] (Function.call(Taskbar:Chrome:Menu [MenuFocus, State]):) else (Function.call(Taskbar:Chrome:Bar [State, dead]):)
+ )
+
+ noticed brain GoHome[] (
+  if[Function.call(Windows:Stack:Alive [14])] (Function.call(Camera:Preview:Close []):) else()
+  ShowStart = dead:
+  Function.call(Taskbar:Chrome:DismissTray []):
+  u8 I = 0:
+  loop (
+   if[I >= Function.call(Windows:Stack:Total [])] (loop.end:) else()
+   Function.call(Windows:Stack:Minimize [Function.call(Windows:Stack:At [I])]):
+   I = I + 1:
+  )
+  Function.call(Main:Kernel:RedrawView []):
+  Kernel.serial.write("ZOS_DESKTOP_READY\n"):
+ )
+
+ noticed brain ToggleStart[] (
+  Function.call(Taskbar:Chrome:DismissTray []):
+  Function.call(AppList:List:Exit []):
+  ShowStart = not ShowStart:
+  if[ShowStart] (Function.call(Taskbar:Chrome:Home []): MenuFocus = 0: Kernel.serial.write("ZOS_START_OPEN\n"):) else (Kernel.serial.write("ZOS_START_CLOSED\n"):)
+  Function.call(Main:Kernel:RedrawView []):
+ )
+ silent brain FocusWindow[u8 Id] (
+  if[not Function.call(Windows:Stack:Alive [Id])] (feed:) else()
+  Function.call(Windows:Stack:Raise [Id]):
+  if[Id == 14] (Function.call(Camera:Preview:Open []):) else()
+  ShowStart = dead:
+  Function.call(Taskbar:Chrome:DismissTray []):
+  Function.call(Main:Kernel:RedrawView []):
+  if[Id == 3 and FilesRevision != Function.call(Drivers.Usb:Devices:Revision [])] (
+   FilesRevision = Function.call(Drivers.Usb:Devices:Revision []):
+   Function.call(Desktop:Shell:LoadFiles []):
+  ) else()
+  if[Id >= 4 and Id <= 11] (PackageEnterHeld = alive:) else()
+ )
+ silent brain Discard[u8 Id] (
+  if[Id == 0] (feed:) else()
+  if[Id >= 4 and Id <= 11] (
+   Function.call(Apps:Runtime:Select [Id - 4]):
+   Function.call(Apps:Runtime:Close []):
+  ) else if[Id == 2] (Function.call(WifiSettings:Networks:Cancel []):) else if[Id == 14] (Function.call(Camera:Preview:Close []):) else if[Id == 1] (Function.call(Compositor:Canvas:CloseGame []):) else()
+  Function.call(Windows:Stack:Close [Id]):
+ )
+ silent brain CloseWindow[] (
+  u8 Id = Function.call(Windows:Stack:Focused []):
+  if[Id >= 4 and Id <= 11] (
+   Function.call(Apps:Runtime:Select [Id - 4]):
+   if[not Function.call(Apps:Runtime:CanClose [])] (Function.call(Main:Kernel:RedrawView []): feed:) else()
+  ) else()
+  Function.call(Main:Kernel:Discard [Id]):
+  Function.call(Main:Kernel:RedrawView []):
+  if[State == 0] (Kernel.serial.write("ZOS_DESKTOP_READY\n"):) else if[State == 6] (
+   // Returning to a still-open Explorer does not require remounting its drive.
+   Function.call(Desktop:Shell:AnnounceFiles []):
+  ) else()
+ )
+ // Super+L preserves the guest's running programs. Start > Sign out releases them.
+ noticed brain Lock[status SignOut] (
+  Function.call(WifiSettings:Networks:Cancel []):
+  if[SignOut] (
+   Function.call(Drivers.Station:Client:Disconnect []):
+   Function.call(Drivers.Network:IPv4:Poll [0]):
+   Function.call(Drivers.BlueLink:Peer:Close []):
+   u8 Id = 1:
+   loop (
+    if[Id > 14] (loop.end:) else()
+    if[Function.call(Windows:Stack:Alive [Id])] (Function.call(Main:Kernel:Discard [Id]):) else()
+    Id = Id + 1:
+   )
+   Function.call(Storage.Clipboard:Files:Clear []):
+   Function.call(Launcher:Apps:GuestReset []): Selected = 2:
+  ) else()
+  ShowStart = dead:
+  Function.call(Taskbar:Chrome:DismissTray []):
+  Function.call(Desktop:Shell:HideCursor []):
+  Kernel.serial.write("ZOS_SESSION_LOCK\n"):
+  if[Function.call(Windows:Stack:Alive [14])] (Function.call(Camera:Preview:Close []):) else()
+  Function.call(Setup:Wizard:Lock []):
+  if[Function.call(Windows:Stack:Shown [14])] (Function.call(Camera:Preview:Open []):) else()
+  LoginHeld = alive:
+  Function.call(Desktop:Shell:ApplyTheme [Function.call(Setup:Wizard:Accent [])]):
+  Function.call(Main:Kernel:RedrawView []):
+  Kernel.serial.write("ZOS_DESKTOP_READY\n"):
+ )
+
+ silent brain PackageWindow[u8 Id,usize Address,u32 Bytes,u8 Kind,u32 Catalog] (
+  ShowStart = dead:
+  Function.call(Taskbar:Chrome:DismissTray []):
+  Function.call(Apps:Runtime:Select [Id - 4]):
+  Function.call(Apps:Runtime:Open [Address,Bytes,Kind]):
+  Function.call(Main:Kernel:ShowPackage [Id,Function.call(AppList:List:Icon [Catalog,Kind]),Catalog]):
+ )
+ silent brain ShowPackage[u8 Id,u8 Icon,u32 Catalog] (
+  usize W = Function.call(Apps:Runtime:PreferredWidth []):
+  usize H = Function.call(Apps:Runtime:PreferredHeight []):
+  if[not Function.call(Windows:Stack:Open [Id,Icon,Catalog,W,H])] (
+   Function.call(Apps:Runtime:Close []):
+   feed:
+  ) else()
+  PackageEnterHeld = alive:
+  Function.call(Main:Kernel:BindWindow [Id]):
+  Function.call(Main:Kernel:RedrawView []):
+ )
+ noticed brain OpenExternal[u32 Index, u8 Kind] (
+  u8 Id = Function.call(Windows:Stack:FreePackage []):
+  if[Id == 0] (Function.call(Main:Kernel:Limit []): feed:) else()
+  if[Function.call(Storage.Explorer:App:Open [Index])] (
+   Function.call(Main:Kernel:PackageWindow [Id,Function.call(Storage.Explorer:App:PackageData []),u32(Function.call(Storage.Explorer:App:PackageSize [])),Kind,0xffffffff]):
+   Function.call(Storage.Explorer:App:ReleasePackage []):
+  ) else (Function.call(Main:Kernel:PackageWindow [Id,0,0,Kind,0xffffffff]):)
+ )
+ noticed brain ClosePackage[] (Function.call(Main:Kernel:CloseWindow []):)
+ // FileOS supplies the entry to open. Launches from the NotesOS shortcut
+ // resume its first open window or start an untitled document.
+ noticed status OpenNote[u32 Index,status Resume] (
+  u32 Bundle = 0xfffffffe:
+  if[Resume] (
+   u8 Existing = Function.call(Windows:Stack:FindPackage [Bundle]):
+   if[Existing != 0] (Function.call(Main:Kernel:FocusWindow [Existing]): feed(alive):) else()
+  ) else()
+  u8 Id = Function.call(Windows:Stack:FreePackage []):
+  if[Id == 0] (Function.call(Main:Kernel:Limit []): feed(dead):) else()
+  Function.call(Apps:Runtime:Select [Id - 4]):
+  if[not Function.call(Apps:Runtime:OpenDocument [Function.call(Apps.Catalog:Files:BundledAddress [0]),Function.call(Apps.Catalog:Files:BundledSize [0]),1,Index])] (
+   Function.call(Main:Kernel:BindWindow [Function.call(Windows:Stack:Focused [])]):
+   feed(dead):
+  ) else()
+  ShowStart = dead: Function.call(Taskbar:Chrome:DismissTray []):
+  Function.call(Main:Kernel:ShowPackage [Id,11,Bundle]):
+  feed(Function.call(Windows:Stack:Alive [Id])):
+ )
+ noticed brain RefreshStart[] (
+  MenuFocus = 0:
+  Function.call(Taskbar:Chrome:Menu [MenuFocus, State]):
+ )
+ noticed brain ForgetCatalog[u32 Index] (
+  u8 Id = Function.call(Windows:Stack:FindPackage [Index]):
+  if[Id != 0] (Function.call(Main:Kernel:Discard [Id]):) else()
+  Function.call(Launcher:Apps:RemovePin [u8(64 + Index)]):
+  Function.call(Launcher:Apps:Invalidate []):
+  if[Selected >= Function.call(Launcher:Apps:Count [])] (Selected = 0:) else()
+  Function.call(Main:Kernel:RedrawView []):
+ )
+ silent brain Launch[u8 Action] (
+  if[Action >= 64 and Action <= 190] (Function.call(Main:Kernel:OpenCatalog [u32(Action - 64)]):) else if[Action <= 12] (
+   Function.call(Main:Kernel:OpenItem [Action]):
+  ) else if[Action == 194 or Action == 195] (
+   usize Capacity = Function.call(Desktop:Shell:ShortcutPage []):
+   usize Page = usize(Selected) / Capacity:
+   if[Action == 194 and Page > 0] (Page = Page - 1:) else if[Action == 195] (Page = Page + 1:) else()
+   if[Page * Capacity < usize(Function.call(Launcher:Apps:Count []))] (Selected = u8(Page * Capacity):) else()
+   Function.call(Main:Kernel:RedrawView []):
+  ) else()
+ )
+ silent brain Limit[] (
+  ShowStart = dead:
+  Function.call(Main:Kernel:RedrawView []):
+  Function.call(Taskbar:Chrome:Round [18,14,425,37,0x304a3d]):
+  Kernel.graphics.text(32,24,"Close a package window before opening another.",0xeff7ec,15):
+ )
+ noticed brain OpenCatalog[u32 Index] (
+  if[not Function.call(AppList:List:Available [Index])] (feed:) else()
+  u8 Id = Function.call(Windows:Stack:FindPackage [Index]):
+  if[Id != 0] (Function.call(Main:Kernel:FocusWindow [Id]): feed:) else()
+  Id = Function.call(Windows:Stack:FreePackage []):
+  if[Id == 0] (Function.call(Main:Kernel:Limit []): feed:) else()
+  usize Address = Function.call(Apps.Catalog:Files:Address [Index]):
+  Kernel.serial.write("ZOS_PRELOAD_OPEN index="):
+  Kernel.serial.number(u64(Index)): Kernel.serial.write("\n"):
+  Function.call(Main:Kernel:PackageWindow [Id,Address,Function.call(Apps.Catalog:Files:Size [Index]),Function.call(Apps.Catalog:Files:Kind [Index]),Index]):
+  Function.call(InstalledApps:Disk:Release []):
+ )
+ // The measured folder is already mounted. Opening FileOS normally refreshes to the root.
+ noticed brain ShowStorageFolder[] (
+  if[Function.call(Windows:Stack:Alive [3])] (Function.call(Windows:Stack:Raise [3]):) else (
+   if[not Function.call(Windows:Stack:Open [3,2,0xffffffff,0,0])] (feed:) else()
+  )
+  ShowStart = dead: Function.call(Taskbar:Chrome:DismissTray []):
+  FilesRevision = Function.call(Drivers.Usb:Devices:Revision []):
+  Function.call(Main:Kernel:BindWindow [3]):
+  Function.call(Desktop:Shell:FolderReady []):
+  Function.call(Main:Kernel:RedrawView []):
+ )
+ noticed brain OpenItem[u8 Item] (
+  if[Item == 11] (Function.call(Main:Kernel:OpenNote [0xffffffff,alive]): feed:) else()
+  if[Item >= 36 and Item <= 46] (Function.call(Main:Kernel:FocusWindow [Item - 32]): feed:) else()
+  if[Item == 5 or Item == 6] (Function.call(Main:Kernel:OpenCatalog [u32(Item - 5)]): feed:) else()
+  if[Item > 2 and (Item < 10 or Item > 12)] (feed:) else()
+  u8 Id = Item + 1:
+  if[Item >= 10] (Id = Item + 2:) else()
+  if[Function.call(Windows:Stack:Alive [Id])] (Function.call(Main:Kernel:FocusWindow [Id]): feed:) else()
+  ShowStart = dead:
+  Function.call(Taskbar:Chrome:DismissTray []):
+  if[not Function.call(Windows:Stack:Open [Id,Item,0xffffffff,0,0])] (feed:) else()
+  Function.call(Main:Kernel:BindWindow [Id]):
+  if[Id == 1] (
+   Level = 1:
+   Function.call(Main:Kernel:BeginLevel []):
+   GameState = State:
+  ) else if[Id == 2] (Function.call(Desktop:Shell:OpenDevices []):) else if[Id == 12] (Kernel.serial.write("ZOS_TASK_MANAGER_READY\n"):
+  ) else if[Id == 14] (Function.call(Camera:Preview:Open []):) else (
+   FilesRevision = Function.call(Drivers.Usb:Devices:Revision []):
+   Function.call(Desktop:Shell:Files []):
+  )
+  Function.call(Main:Kernel:RedrawView []):
+ )
+ // Consume caption and desktop clicks before routing the rest to the focused client.
+ silent status PointerDown[usize PX, usize PY] (
+  u8 Id = Function.call(Windows:Stack:Hit [PX,PY]):
+  if[Id == 0] (
+   u8 Item = Function.call(Desktop:Shell:HitCard [PX,PY]):
+   Function.call(Main:Kernel:Launch [Item]):
+   feed(alive):
+  ) else()
+  if[Id != Function.call(Windows:Stack:Focused [])] (Function.call(Main:Kernel:FocusWindow [Id]):) else()
+  usize Y = Function.call(Windows:Stack:Y [Id]):
+  if[PY >= Y + 38] (feed(dead):) else()
+  usize Right = Function.call(Windows:Stack:X [Id]) + Function.call(Windows:Stack:Width [Id]):
+  if[PX >= Right - 46] (Function.call(Main:Kernel:CloseWindow []):) else if[PX >= Right - 92] (
+   Function.call(Windows:Stack:Maximize [Id]): Function.call(Main:Kernel:RedrawView []):
+  ) else if[PX >= Right - 138] (
+   if[Id == 14] (Function.call(Camera:Preview:Close []):) else()
+   Function.call(Windows:Stack:Minimize [Id]): Function.call(Main:Kernel:RedrawView []):
+  ) else (Function.call(Windows:Stack:Grab [Id,PX,PY]):)
+  feed(alive):
+ )
+
+ noticed brain BeginLevel[] (
+  Function.call(Main:Kernel:ConfigureLevel []):
+  State = 1:
+  Function.call(Main:Kernel:DrawShell []):
+  Function.call(Main:Kernel:DrawActors []):
+  Kernel.serial.write("ZOS_GAME_START level="):
+  Kernel.serial.number(u64(Level)):
+  Kernel.serial.write("\n"):
+ )
+
+ noticed brain DrawOutcome[] (
+  Function.call(Main:Kernel:DrawShell []):
+  Function.call(Main:Kernel:DrawActors []):
+  Function.call(Compositor:Canvas:Game []):
+  Function.call(Main:Kernel:Fill [222, 190, 516, 210, 0x376342]):
+  Function.call(Main:Kernel:Fill [224, 192, 512, 206, 0x142619]):
+  if[State == 3] (
+   Kernel.graphics.text(304, 230, "MIND THE GAP", 0xffa58c, 3):
+   Kernel.graphics.text(286, 288, "The player needs to stay on the platforms.", 0xb4c8b7, 1):
+   Kernel.graphics.text(320, 340, "R / ENTER TO RETRY", 0xffd45e, 2):
+  ) else()
+  if[State == 2] (
+   Kernel.graphics.text(304, 230, "NICE DROP!", 0xa9fa69, 3):
+   Kernel.graphics.text(320, 288, "One ball delivered. On to the next.", 0xb4c8b7, 1):
+   Kernel.graphics.text(310, 340, "ENTER: NEXT LEVEL", 0xffd45e, 2):
+  ) else()
+  if[State == 4] (
+   Kernel.graphics.text(266, 230, "THREE FOR THREE", 0xa9fa69, 3):
+   Kernel.graphics.text(302, 288, "All levels complete. Thanks for playing!", 0xb4c8b7, 1):
+   Kernel.graphics.text(318, 340, "ENTER: DESKTOP", 0xffd45e, 2):
+  ) else()
+  Function.call(Main:Kernel:ShowGame []):
+ )
+
+ noticed brain LandPlayer[i32 OldBottom, i32 X, i32 Y, i32 Width] (
+  if[PlayerVY >= 0 and OldBottom <= Y * 16 and PlayerY + 640 >= Y * 16 and
+     PlayerX + 448 > X * 16 and PlayerX < (X + Width) * 16] (
+   PlayerY = (Y - 40) * 16:
+   PlayerVY = 0:
+   Grounded = alive:
+  ) else()
+ )
+
+ noticed brain LandBall[i32 OldBottom, i32 X, i32 Y, i32 Width] (
+  if[BallVY >= 0 and OldBottom <= Y * 16 and BallY + 224 >= Y * 16 and
+     BallX + 224 > X * 16 and BallX - 224 < (X + Width) * 16] (
+   BallY = (Y - 14) * 16:
+   BallVY = 0:
+  ) else()
+ )
+
+ noticed brain Step[status MoveLeft, status MoveRight, status Jump] (
+  i32 OldPlayerX = PlayerX / 16:
+  i32 OldPlayerY = PlayerY / 16:
+  i32 OldBallX = BallX / 16:
+  i32 OldBallY = BallY / 16:
+  PlayerVX = 0:
+  if[MoveLeft] (PlayerVX = -72:) else()
+  if[MoveRight] (PlayerVX = 72:) else()
+  if[Jump and Grounded] (
+   PlayerVY = -184:
+   Grounded = dead:
+   Kernel.serial.write("ZOS_GAME_JUMP\n"):
+  ) else()
+  i32 OldPlayerBottom = PlayerY + 640:
+  PlayerX = PlayerX + PlayerVX:
+  if[PlayerX < 224] (PlayerX = 224:) else()
+  if[PlayerX > 14688] (PlayerX = 14688:) else()
+  PlayerVY = PlayerVY + 8:
+  if[PlayerVY > 224] (PlayerVY = 224:) else()
+  PlayerY = PlayerY + PlayerVY:
+  Grounded = dead:
+  Function.call(Main:Kernel:LandPlayer [OldPlayerBottom, 0, 490, Hole]):
+  Function.call(Main:Kernel:LandPlayer [OldPlayerBottom, Hole + 104, 490, 856 - Hole]):
+  if[Level == 2] (Function.call(Main:Kernel:LandPlayer [OldPlayerBottom, 385, 382, 170]):) else()
+  if[Level == 3] (Function.call(Main:Kernel:LandPlayer [OldPlayerBottom, 280, 388, 200]):) else()
+
+  i32 OldBallBottom = BallY + 224:
+  BallX = BallX + BallVX:
+  BallVX = BallVX * 63 / 64:
+  BallVY = BallVY + 8:
+  if[BallVY > 224] (BallVY = 224:) else()
+  BallY = BallY + BallVY:
+  if[BallX < 224] (BallX = 224: BallVX = 0:) else()
+  if[BallX > 15120] (BallX = 15120: BallVX = 0:) else()
+  Function.call(Main:Kernel:LandBall [OldBallBottom, 0, 490, Hole]):
+  Function.call(Main:Kernel:LandBall [OldBallBottom, Hole + 104, 490, 856 - Hole]):
+  if[Level == 2] (Function.call(Main:Kernel:LandBall [OldBallBottom, 385, 382, 170]):) else()
+  if[Level == 3] (Function.call(Main:Kernel:LandBall [OldBallBottom, 280, 388, 200]):) else()
+
+  if[PlayerX + 448 > BallX - 224 and PlayerX < BallX + 224 and
+     PlayerY + 640 > BallY - 224 and PlayerY < BallY + 224] (
+   if[PlayerX + 224 < BallX] (
+    BallX = PlayerX + 672:
+    if[PlayerVX > 0] (BallVX = PlayerVX:) else()
+   ) else (
+    BallX = PlayerX - 224:
+    if[PlayerVX < 0] (BallVX = PlayerVX:) else()
+   )
+  ) else()
+  if[BallY + 224 > 7840 and BallX - 224 >= Hole * 16 and BallX + 224 <= (Hole + 104) * 16] (
+   BallInGoal = alive:
+  ) else()
+  if[BallInGoal and BallY > 8864] (
+   State = 2:
+   if[Level == 3] (State = 4:) else()
+   Kernel.serial.write("ZOS_GAME_WIN level="):
+   Kernel.serial.number(u64(Level)):
+   Kernel.serial.write("\n"):
+  ) else()
+  if[State == 1 and PlayerY > 9600] (
+   State = 3:
+   Kernel.serial.write("ZOS_GAME_FAIL\n"):
+  ) else()
+  if[State != 1] (Function.call(Main:Kernel:DrawOutcome []): feed:) else()
+  if[OldPlayerX != PlayerX / 16 or OldPlayerY != PlayerY / 16 or OldBallX != BallX / 16 or OldBallY != BallY / 16] (
+   Function.call(Compositor:Canvas:Game []):
+   Function.call(Main:Kernel:Restore [OldPlayerX - 2, OldPlayerY - 2, 32, 44]):
+   Function.call(Main:Kernel:Restore [OldBallX - 16, OldBallY - 16, 33, 33]):
+   Function.call(Main:Kernel:DrawActors []):
+  ) else()
+ )
+
+ noticed brain ReportStatus[] (
+  Kernel.serial.write("ZOS_GAME_STATUS state="):
+  Kernel.serial.number(u64(State)):
+  Kernel.serial.write(" level="):
+  Kernel.serial.number(u64(Level)):
+  Kernel.serial.write(" playerX="):
+  Kernel.serial.number(u64(PlayerX / 16)):
+  Kernel.serial.write(" playerY="):
+  Kernel.serial.number(u64(PlayerY / 16)):
+  Kernel.serial.write(" ballX="):
+  Kernel.serial.number(u64(BallX / 16)):
+  Kernel.serial.write(" ballY="):
+  Kernel.serial.number(u64(BallY / 16)):
+  Kernel.serial.write(" frames="):
+  Kernel.serial.number(Frames):
+  Kernel.serial.write("\n"):
+ )
+
+ noticed brain Start[] (
+  status Ignored = Kernel.input.keyDown(0):
+  if[Kernel.boot.framebufferWidth() < 640 or Kernel.boot.framebufferHeight() < 400] (
+   Kernel.console.write("ZombieOS desktop needs a framebuffer of at least 640 x 400.\n"):
+   Kernel.serial.write("ZOS_DESKTOP_SCREEN_TOO_SMALL\n"):
+   Kernel.cpu.halt():
+  ) else()
+  Function.call(Windows:Stack:Init []):
+  Function.call(Setup:Wizard:Run []):
+  Function.call(Compositor:Canvas:Begin []):
+  Function.call(Desktop:Shell:ApplyTheme [Function.call(Setup:Wizard:Accent [])]):
+  Function.call(Main:Kernel:GoHome []):
+  status PrevLeft = dead:
+  status PrevRight = dead:
+  status PrevUp = dead:
+  status PrevDown = dead:
+  status PrevFiles = dead:
+  status PrevConfirm = dead:
+  status PrevNew = dead:
+  status PrevCopy = dead:
+  status PrevPaste = dead:
+  status PrevGame = dead:
+  status PrevDevices = dead:
+  status PrevTab = dead:
+  status PrevTone = dead:
+  status PrevMic = dead:
+  status PrevScan = dead:
+  status PrevDelete = dead:
+  u32 StationRevision = Function.call(Drivers.Station:Client:Revision []):
+  u32 BluetoothRevision = Function.call(Drivers.Bluetooth:Radio:Revision []):
+  status PrevSuper = dead:
+  status SuperPending = dead:
+  status PrevLock = dead:
+  status PrevManager = dead:
+  status PrevAltTab = dead:
+  status PrevPin = dead:
+  status PrevApps = dead:
+  status PrevOne = dead:
+  status PrevTwo = dead:
+  status PreviousClick = dead:
+  status AppsChanged = dead:
+  loop (
+   Function.call(Drivers.Network:IPv4:Poll [16]):
+   Function.call(Desktop:Shell:PollScanRequest []):
+   Function.call(Drivers.Bluetooth:Radio:Poll []):
+   Function.call(Drivers.BtAcl:Media:Poll []):
+   Function.call(Drivers.Audio:Speaker:MediaTick []):
+   if[Function.call(Windows:Stack:Shown [14]) and Function.call(Camera:Preview:Poll [])] (AppsChanged = alive:) else()
+   if[State == 5 and Function.call(Desktop:Shell:OnStorage []) and Function.call(StorageSettings:Drives:Poll [])] (AppsChanged = alive:) else()
+   if[AppsChanged] (Function.call(Main:Kernel:RedrawView []): AppsChanged = dead:) else()
+   if[Frames % 64 == 0] (
+    if[Function.call(Taskbar:Chrome:RefreshTray []) and Function.call(Windows:Stack:Shown [2])] (
+     Function.call(Main:Kernel:RedrawView []):
+    ) else()
+   ) else()
+   if[Frames % 64 == 0 and Function.call(Windows:Stack:Shown [12]) and Function.call(TaskManager:Monitor:Changed [])] (
+    Function.call(Main:Kernel:RedrawView []):
+   ) else()
+   u32 NewStation = Function.call(Drivers.Station:Client:Revision []):
+   if[NewStation != StationRevision] (
+    StationRevision = NewStation:
+    if[Function.call(Windows:Stack:Shown [2]) or Function.call(Taskbar:Chrome:TrayOpen [])] (Function.call(Main:Kernel:RedrawView []):) else()
+   ) else()
+   u32 NewBluetooth = Function.call(Drivers.Bluetooth:Radio:Revision []):
+   if[NewBluetooth != BluetoothRevision] (
+    BluetoothRevision = NewBluetooth:
+    if[Function.call(Windows:Stack:Shown [2])] (Function.call(Main:Kernel:RedrawView []):) else()
+   ) else()
+   if[Frames % 32 == 0] (
+    u32 Before = Function.call(Drivers.Usb:Devices:Revision []):
+    Function.call(Drivers.Usb:Devices:Refresh []):
+    if[Before != Function.call(Drivers.Usb:Devices:Revision [])] (
+     if[Function.call(Windows:Stack:Alive [3])] (
+      Function.call(Main:Kernel:BindWindow [3]):
+      FilesRevision = Function.call(Drivers.Usb:Devices:Revision []):
+      Function.call(Desktop:Shell:LoadFiles []):
+     ) else()
+     Function.call(Main:Kernel:RedrawView []):
+    ) else()
+   ) else()
+   Function.call(Drivers.Hid:Keyboard:Poll []):
+   status Mouse = Function.call(Drivers.Hid:Keyboard:PointerReady []):
+   usize AtX = Function.call(Drivers.Hid:Keyboard:PointerX []):
+   usize AtY = Function.call(Drivers.Hid:Keyboard:PointerY []):
+   status Button = Kernel.bits.and(Function.call(Drivers.Hid:Keyboard:Buttons []), u8(1)) != 0:
+   status Click = Mouse and Button and not PreviousClick:
+   status Super = Function.call(Input:Keys:SuperDown []):
+   status LockKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x26]):
+   status AppsKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x1e]):
+   status OneKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x02]):
+   status TwoKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x03]):
+   u8 BarItem = 255:
+   if[Click] (
+    BarItem = Function.call(Taskbar:Chrome:StatusHit [AtX,AtY]):
+    if[BarItem == 255] (BarItem = Function.call(Taskbar:Chrome:BarHit [AtX,AtY]):) else()
+   ) else()
+   status Enter = Function.call(Drivers.Hid:Keyboard:KeyDown [0x1c]):
+   status Retry = Function.call(Drivers.Hid:Keyboard:KeyDown [0x13]):
+   status Escape = Function.call(Drivers.Hid:Keyboard:KeyDown [0x01]):
+   status Debug = Function.call(Drivers.Hid:Keyboard:KeyDown [0x3d]):
+   status Up = Function.call(Drivers.Hid:Keyboard:KeyDown [0x48]):
+   status Down = Function.call(Drivers.Hid:Keyboard:KeyDown [0x50]):
+   status LeftKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x4b]):
+   status RightKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x4d]):
+   status GameKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x30]):
+   status DevicesKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x20]):
+   status FilesKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x12]):
+   status Ctrl = Function.call(Input:Keys:Down [0x1d]):
+   status PinKey = Function.call(Input:Keys:Down [0x19]):
+   status ConfirmKey = Function.call(Input:Keys:Down [0x2e]):
+   status CopyKey = Ctrl and ConfirmKey:
+   status PasteKey = Ctrl and Function.call(Input:Keys:Down [0x2f]):
+   status NewKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x31]):
+   status Tab = Function.call(Drivers.Hid:Keyboard:KeyDown [0x0f]):
+   status ScanKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x1f]):
+   status DeleteKey = Function.call(Drivers.Hid:Keyboard:KeyDown [0x53]):
+   status Mic = Function.call(Drivers.Hid:Keyboard:KeyDown [0x32]):
+   status Tone = Function.call(Drivers.Hid:Keyboard:KeyDown [0x14]):
+   status Jump = Function.call(Drivers.Hid:Keyboard:KeyDown [0x39]) or Function.call(Drivers.Hid:Keyboard:KeyDown [0x11]) or Up:
+   status MoveLeft = Function.call(Drivers.Hid:Keyboard:KeyDown [0x1e]) or LeftKey:
+   status MoveRight = DevicesKey or RightKey:
+   status Shift = Function.call(Input:Keys:Down [0x2a]) or Function.call(Input:Keys:Down [0x36]):
+   status ManagerKey = Ctrl and Shift and Escape:
+   // A standalone Super opens Start on release. A shortcut such as Super+E
+   // consumes the modifier so Start never flashes over the requested window.
+   if[Super and not PrevSuper] (SuperPending = alive:) else()
+   if[Super and (FilesKey or LockKey or Tab or Escape or Enter or Shift or Ctrl)] (SuperPending = dead:) else()
+   status StartKey = PrevSuper and not Super and SuperPending:
+   if[not Super] (SuperPending = dead:) else()
+   status AltTab = Tab and Function.call(Input:Keys:Down [0x38]):
+   status TrayWasOpen = Function.call(Taskbar:Chrome:TrayOpen []):
+   status Routed = dead:
+   if[Function.call(WifiSettings:Networks:Prompt []) and (ShowStart or State != 5 or TrayWasOpen)] (
+    Function.call(WifiSettings:Networks:Cancel []):
+    Function.call(Main:Kernel:RedrawView []):
+   ) else()
+   if[LoginHeld] (
+    LoginHeld = Button or Enter or Super or Function.call(Input:Keys:Down [0x39]):
+    Routed = LoginHeld:
+   ) else()
+   if[Routed] () else if[Function.call(Windows:Stack:Dragging [])] (
+    if[Function.call(Windows:Stack:Drag [AtX,AtY,Button])] (Function.call(Main:Kernel:RedrawView []):) else()
+    Routed = alive:
+   ) else if[Click and BarItem == 12] (
+    ShowStart = dead: Function.call(AppList:List:Exit []):
+    Function.call(Taskbar:Chrome:ToggleTray []):
+    Function.call(Main:Kernel:RedrawView []):
+    Routed = alive:
+   ) else if[Click and BarItem == 14] (
+    Function.call(Main:Kernel:OpenItem [1]):
+    Function.call(Desktop:Shell:ShowWifi []):
+    Routed = alive:
+   ) else if[Click and BarItem == 13] (Function.call(Main:Kernel:OpenItem [1]): Routed = alive:) else if[Click and BarItem == 254] (Routed = alive:) else if[Function.call(Taskbar:Chrome:TrayOpen []) and (Click or (Escape and not PreviousEscape))] (
+    Function.call(Taskbar:Chrome:DismissTray []):
+    Function.call(Main:Kernel:RedrawView []):
+    if[not Click] (Routed = alive:) else()
+   ) else()
+   if[not Routed and Click and not ShowStart and BarItem == 255] (
+    Routed = Function.call(Main:Kernel:PointerDown [AtX,AtY]):
+   ) else()
+   if[ManagerKey and not PrevManager and not LoginHeld] (Function.call(Main:Kernel:OpenItem [10]):) else if[Routed] () else if[Super and LockKey and (not PrevSuper or not PrevLock)] (
+    Function.call(Main:Kernel:Lock [dead]):
+   ) else if[AltTab and not PrevAltTab] (
+    Function.call(Main:Kernel:FocusWindow [Function.call(Windows:Stack:Next [])]):
+   ) else if[Super and FilesKey and (not PrevSuper or not PrevFiles)] (
+    Function.call(Main:Kernel:OpenItem [2]):
+   ) else if[StartKey or BarItem == 3] (
+    Function.call(Main:Kernel:ToggleStart []):
+   ) else if[BarItem < 3 or (BarItem >= 36 and BarItem <= 46)] (
+    u8 Target = BarItem + 1:
+    if[BarItem >= 36] (Target = BarItem - 32:) else()
+    if[Target == Function.call(Windows:Stack:Focused []) and not ShowStart and not TrayWasOpen] (
+     if[Target == 14] (Function.call(Camera:Preview:Close []):) else()
+     Function.call(Windows:Stack:Minimize [Target]):
+     Function.call(Main:Kernel:RedrawView []):
+    ) else (Function.call(Main:Kernel:OpenItem [BarItem]):)
+   ) else if[Function.call(Taskbar:Chrome:TrayOpen [])] () else if[ShowStart and Function.call(AppList:List:IsOpen [])] (
+    u8 Key = 0:
+    if[Escape and not PreviousEscape] (Key = 1:) else if[Enter and not PreviousEnter] (Key = 2:) else if[Retry and not PreviousRetry] (
+     Key = 3:
+    ) else if[Up and not PrevUp] (Key = 4:) else if[Down and not PrevDown] (Key = 5:) else if[LeftKey and not PrevLeft] (
+     Key = 6:
+    ) else if[RightKey and not PrevRight] (Key = 7:) else if[PinKey and not PrevPin] (Key = 9:) else()
+    if[Key != 0 or Click] (Function.call(AppList:List:Input [Key, Click, AtX, AtY]):) else()
+   ) else if[ShowStart] (
+    u8 Action = 254:
+    if[Escape and not PreviousEscape] (if[Function.call(Taskbar:Chrome:Inside [])] (Action = 196:) else (Action = 255:)) else if[Click] (
+     Action = Function.call(Taskbar:Chrome:MenuHit [AtX, AtY]):
+    ) else if[Enter and not PreviousEnter] (
+     Action = Function.call(Taskbar:Chrome:MenuItem [MenuFocus]):
+    ) else if[AppsKey and not PrevApps] (Action = 8:) else if[OneKey and not PrevOne] (Action = 5:) else if[TwoKey and not PrevTwo] (Action = 6:) else if[GameKey and not PrevGame] (Action = 0:) else if[DevicesKey and not PrevDevices] (Action = 1:) else if[FilesKey and not PrevFiles] (Action = 2:) else()
+    if[Action == 255] (Function.call(Main:Kernel:ToggleStart []):) else if[Action == 4] (
+     Function.call(Main:Kernel:Lock [alive]):
+    ) else if[Action == 8] (
+     Function.call(AppList:List:Enter []):
+     MenuFocus = 0: Function.call(Main:Kernel:RedrawView []):
+    ) else if[Function.call(Taskbar:Chrome:Navigate [Action])] (
+     MenuFocus = 0: Function.call(Main:Kernel:RedrawView []):
+    ) else if[Action < 3 or Action == 5 or Action == 6 or (Action >= 10 and Action <= 12) or (Action >= 64 and Action <= 190)] (
+     Function.call(Main:Kernel:Launch [Action]):
+    ) else if[(Tab and not PrevTab) or (RightKey and not PrevRight) or (LeftKey and not PrevLeft) or (Down and not PrevDown) or (Up and not PrevUp)] (
+     u8 Dir = 1:
+     if[LeftKey] (Dir = 2:) else if[Down] (Dir = 3:) else if[Up] (Dir = 4:) else()
+     MenuFocus = Function.call(Taskbar:Chrome:Step [MenuFocus,Dir]):
+     Function.call(Taskbar:Chrome:Menu [MenuFocus,State]):
+    ) else()
+   ) else if[State == 5 and Function.call(WifiSettings:Networks:Prompt [])] (
+    if[Click] (Function.call(Desktop:Shell:ClickDeviceTab [AtX,AtY]):) else if[Function.call(WifiSettings:Networks:Edit [])] (
+     Function.call(Desktop:Shell:Devices []):
+    ) else()
+   ) else if[Escape and not PreviousEscape and State != 0 and (State != 7 or not Function.call(Apps:Runtime:HandlesEscape []))] (
+    if[State == 6 and Function.call(Desktop:Shell:Preview [])] (
+     Function.call(Desktop:Shell:ClosePreview []):
+    ) else if[State == 6 and Function.call(Storage.Explorer:Volume:DirectoryDepth []) > 0] (Function.call(Desktop:Shell:Parent []):) else (
+     if[State <= 4] (Kernel.serial.write("ZOS_GAME_ESCAPE\n"):) else()
+     Function.call(Main:Kernel:CloseWindow []):
+    )
+   ) else if[State == 0] (
+    if[(RightKey and not PrevRight) or (Up and not PrevUp) or (LeftKey and not PrevLeft) or (Down and not PrevDown)] (
+     usize Count = usize(Function.call(Launcher:Apps:Count [])):
+     usize JumpBy = 1:
+     if[LeftKey or RightKey] (JumpBy = Function.call(Desktop:Shell:Rows []):) else()
+     if[LeftKey or Up] (JumpBy = Count - JumpBy % Count:) else()
+     Selected = u8((usize(Selected) + JumpBy) % Count):
+     Function.call(Main:Kernel:RedrawView []):
+    ) else()
+    if[Click] (
+     u8 Item = Function.call(Desktop:Shell:HitCard [AtX, AtY]):
+     Function.call(Main:Kernel:Launch [Item]):
+    ) else if[GameKey and not PrevGame] (Function.call(Main:Kernel:OpenItem [0]):) else if[DevicesKey and not PrevDevices] (
+     Function.call(Main:Kernel:OpenItem [1]):
+    ) else if[FilesKey and not PrevFiles] (Function.call(Main:Kernel:OpenItem [2]):) else if[Enter and not PreviousEnter] (
+     Function.call(Main:Kernel:Launch [Function.call(Launcher:Apps:Item [Selected])]):
+    ) else()
+   ) else if[State == 5] (
+    if[Click] (Function.call(Desktop:Shell:ClickDeviceTab [AtX, AtY]):) else if[DevicesKey and not PrevDevices and Function.call(Desktop:Shell:OnWifi [])] (
+     if[Function.call(WifiSettings:Networks:Disconnect [])] (Function.call(Desktop:Shell:Devices []):) else()
+    ) else if[Retry and not PreviousRetry and Function.call(Desktop:Shell:OnStorage [])] (
+     Function.call(StorageSettings:Drives:Refresh []): Function.call(Desktop:Shell:Devices []):
+    ) else if[Tone and not PrevTone] (
+     Function.call(Desktop:Shell:TestSpeaker []):
+    ) else if[DeleteKey and not PrevDelete] (Function.call(Desktop:Shell:ForgetPeer []):) else if[Enter and not PreviousEnter] (Function.call(Desktop:Shell:PairAction []):) else if[ConfirmKey and not PrevConfirm] (
+     Function.call(Desktop:Shell:PairConfirm [alive]):
+    ) else if[NewKey and not PrevNew] (Function.call(Desktop:Shell:PairConfirm [dead]):) else if[ScanKey and not PrevScan] (Function.call(Desktop:Shell:ScanRadio []):) else if[Mic and not PrevMic] (Function.call(Desktop:Shell:TestMicrophone []):) else if[Down and not PrevDown] (Function.call(Desktop:Shell:ScrollDevices [alive]):) else if[Up and not PrevUp] (
+     Function.call(Desktop:Shell:ScrollDevices [dead]):
+    ) else if[RightKey and not PrevRight] (
+     Function.call(Desktop:Shell:DeviceTab [alive]):
+    ) else if[LeftKey and not PrevLeft] (Function.call(Desktop:Shell:DeviceTab [dead]):) else()
+   ) else if[State == 6] (
+    if[CopyKey and not PrevCopy] (Function.call(Desktop:Shell:Clipboard [dead]):) else if[PasteKey and not PrevPaste] (
+     Function.call(Desktop:Shell:Clipboard [alive]):
+    ) else if[NewKey and not PrevNew] (Function.call(Desktop:Shell:BeginEditor [alive]):) else if[FilesKey and not PrevFiles] (Function.call(Desktop:Shell:BeginEditor [dead]):) else if[Click] (Function.call(Desktop:Shell:ClickFile [AtX, AtY]):) else if[Tab and not PrevTab and not Function.call(Desktop:Shell:Preview [])] (
+     Function.call(Desktop:Shell:NextDisk []):
+    ) else if[Retry and not PreviousRetry] (
+     Function.call(Desktop:Shell:Reload []):
+    ) else if[Down and not PrevDown] (Function.call(Desktop:Shell:SelectFile [alive]):) else if[Up and not PrevUp] (
+     Function.call(Desktop:Shell:SelectFile [dead]):
+    ) else if[Enter and not PreviousEnter and not Function.call(Desktop:Shell:Preview [])] (
+     Function.call(Desktop:Shell:OpenSelected []):
+    ) else()
+   ) else if[State == 8] (
+    status Changed = dead:
+    if[Click] (Changed = Function.call(TaskManager:Monitor:Click [AtX,AtY]):) else if[(Down and not PrevDown) or (Up and not PrevUp)] (
+     Changed = Function.call(TaskManager:Monitor:Scroll [Down]):
+    ) else()
+    if[Changed] (
+     Function.call(Desktop:Shell:HideCursor []):
+     Function.call(Main:Kernel:Paint [12]):
+    ) else()
+   ) else if[State == 7] (
+    u32 Keys = 0:
+    if[MoveLeft] (Keys = Keys + 1:) else()
+    if[MoveRight] (Keys = Keys + 2:) else()
+    if[Up or Function.call(Drivers.Hid:Keyboard:KeyDown [0x11])] (Keys = Keys + 4:) else()
+    if[Down or Function.call(Drivers.Hid:Keyboard:KeyDown [0x1f])] (Keys = Keys + 8:) else()
+    if[Function.call(Drivers.Hid:Keyboard:KeyDown [0x39])] (Keys = Keys + 16:) else()
+    if[not Enter] (PackageEnterHeld = dead:) else if[not PackageEnterHeld] (Keys = Keys + 32:) else()
+    u32 Result = Function.call(Apps:Runtime:Tick [Keys, AtX, AtY, Click]):
+    if[Result == 0] (Function.call(Main:Kernel:ClosePackage []):) else if[Result == 3] (Function.call(Main:Kernel:RedrawView []):) else if[Result == 2] (
+     Function.call(Desktop:Shell:BeginClient []):
+     Function.call(Apps:Runtime:Draw []):
+     Function.call(Compositor:Canvas:Full []):
+    ) else()
+   ) else if[State >= 1 and State <= 4] (
+    if[Retry and not PreviousRetry] (
+     Kernel.serial.write("ZOS_GAME_RESET\n"):
+     Function.call(Main:Kernel:BeginLevel []):
+    ) else if[Enter and not PreviousEnter] (
+     if[State == 2] (Level = Level + 1: Function.call(Main:Kernel:BeginLevel []):) else if[State == 3] (
+      Kernel.serial.write("ZOS_GAME_RESET\n"):
+      Function.call(Main:Kernel:BeginLevel []):
+     ) else if[State == 4] (Function.call(Main:Kernel:CloseWindow []):) else()
+    ) else()
+   ) else()
+   PrevManager = ManagerKey:
+   PrevAltTab = AltTab:
+   PrevSuper = Super:
+   PrevLock = LockKey:
+   PrevPin = PinKey:
+   PrevApps = AppsKey:
+   PrevOne = OneKey:
+   PrevTwo = TwoKey:
+   PreviousClick = Button:
+   PrevLeft = LeftKey:
+   PrevRight = RightKey:
+   PrevUp = Up:
+   PrevDown = Down:
+   PrevGame = GameKey:
+   PrevDevices = DevicesKey:
+   PrevFiles = FilesKey:
+   PrevConfirm = ConfirmKey:
+   PrevNew = NewKey:
+   PrevCopy = CopyKey:
+   PrevPaste = PasteKey:
+   PrevTab = Tab:
+   PrevTone = Tone:
+   PrevMic = Mic:
+   PrevScan = ScanKey:
+   PrevDelete = DeleteKey:
+   if[State == 1 and not ShowStart and not Function.call(Taskbar:Chrome:TrayOpen []) and not Function.call(Windows:Stack:Dragging [])] (
+    Function.call(Desktop:Shell:HideCursor []):
+    Function.call(Main:Kernel:Step [MoveLeft, MoveRight, Jump and not PreviousJump]):
+   ) else()
+   if[State >= 1 and State <= 4] (GameState = State:) else()
+   if[Mouse] (Function.call(Desktop:Shell:Cursor [AtX, AtY]):) else (Function.call(Desktop:Shell:HideCursor []):)
+   Function.call(Compositor:Canvas:Present []):
+   Frames = Frames + 1:
+   if[Debug and not PreviousDebug] (Function.call(Main:Kernel:ReportStatus []):) else()
+   PreviousEnter = Enter:
+   PreviousRetry = Retry:
+   PreviousEscape = Escape:
+   PreviousJump = Jump:
+   PreviousDebug = Debug:
+   if[Function.call(Drivers.BtAcl:Media:Playing [])] (
+    u32 Polls = 0:
+    loop (
+     if[Polls == 8] (loop.end:) else()
+     if[Function.call(Apps:Runtime:Idle [2])] (AppsChanged = alive:) else()
+     Function.call(Drivers.BtAcl:Media:Pump []):
+     Polls = Polls + 1:
+    )
+   ) else (AppsChanged = Function.call(Apps:Runtime:Idle [16]):)
+  )
+ )
+)

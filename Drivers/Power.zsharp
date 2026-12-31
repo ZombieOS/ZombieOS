@@ -1,0 +1,7 @@
+zsharp = type.script
+
+noticed room Battery[] (
+ // Independent firmware inventory bits: 1 for a listed battery, 2 for a desktop chassis.
+ noticed u32 Inventory[] import[zos_firmware_power]:
+ noticed status Present[] (feed(Kernel.bits.and(Function.call(Drivers.Power:Battery:Inventory []),u32(1)) != 0):)
+)

@@ -1,0 +1,48 @@
+zsharp = type.script
+
+// Guest IPv4 service, called by the UI once per frame. Addresses are expressed
+// in network numeric order (192.0.2.1 is 0xc0000201).
+noticed room IPv4[] (
+ silent u32 Bridge[u32 Operation, u32 Value] import[zos_net_service]:
+ // The generated freestanding unit exports this typed callback to network.c.
+ u8 Link = 0: u32 Generation = 0:
+ noticed u8 ActiveLink[] (feed(Link):)
+ silent u32 Ethernet[u32 Operation, usize Frame, u32 Bytes] export[zos_net_ether] (
+  // Z# lowers operands to temporaries. Dispatch before invoking a driver:
+  // a receive call must never submit its caller's scratch buffer for TX.
+  if[Operation == 1] (
+   u8 Chosen = 0:
+   Function.call(Drivers.Station:Client:Poll []):
+   if[Function.call(Drivers.Station:Client:Stage []) == 6] (Chosen = 3:) else if[Function.call(Drivers.Net:Ethernet:Ready [])] (Chosen = 1:) else if[Function.call(Drivers.UsbNet:Tether:Wired [])] (Chosen = 2:) else()
+   u32 Current = Function.call(Drivers.UsbNet:Tether:Revision []):
+   if[Chosen == 3] (Current = Function.call(Drivers.Station:Client:LinkGeneration []):) else()
+   if[Chosen != Link or (Chosen >= 2 and Current != Generation)] (
+    Link = Chosen: Generation = Current: feed(0):
+   ) else()
+   feed(u32(Link != 0)):
+  ) else()
+  if[Link == 3] (
+   if[Operation == 2] (feed(Function.call(Drivers.Station:Client:MacByte [Bytes])):) else()
+   if[Operation == 3] (feed(Function.call(Drivers.Station:Client:Send [Frame,Bytes])):) else()
+   if[Operation == 4] (feed(Function.call(Drivers.Station:Client:Receive [Frame,Bytes])):) else()
+  ) else()
+  if[Link == 2] (
+   if[Operation == 2] (feed(u32(Function.call(Drivers.UsbNet:Tether:MacByte [Bytes]))):) else()
+   if[Operation == 3] (feed(u32(Function.call(Drivers.UsbNet:Tether:Send [Frame,Bytes]))):) else()
+   if[Operation == 4] (feed(Function.call(Drivers.UsbNet:Tether:Receive [Frame,Bytes])):) else()
+  ) else()
+  if[Operation == 2] (feed(u32(Function.call(Drivers.Net:Ethernet:MacByte [Bytes]))):) else()
+  if[Operation == 3] (feed(u32(Function.call(Drivers.Net:Ethernet:Send [Frame, Bytes]))):) else()
+  if[Operation == 4] (feed(Function.call(Drivers.Net:Ethernet:Receive [Frame, Bytes])):) else()
+  feed(0):
+ )
+ noticed brain Poll[u32 ElapsedMs] (
+  u32 Unused = Function.call(Drivers.Network:IPv4:Bridge [0, ElapsedMs]):
+ )
+ noticed u32 Status[] (feed(Function.call(Drivers.Network:IPv4:Bridge [1,0])):)
+ noticed u32 Address[] (feed(Function.call(Drivers.Network:IPv4:Bridge [2,0])):)
+ noticed u32 Mask[] (feed(Function.call(Drivers.Network:IPv4:Bridge [3,0])):)
+ noticed u32 Gateway[] (feed(Function.call(Drivers.Network:IPv4:Bridge [4,0])):)
+ noticed u32 Resolver[] (feed(Function.call(Drivers.Network:IPv4:Bridge [5,0])):)
+ noticed u32 IdentityAddress[] (feed(Function.call(Drivers.Network:IPv4:Bridge [6,0])):)
+)

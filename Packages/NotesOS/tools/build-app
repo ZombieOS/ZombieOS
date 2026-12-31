@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Build an ordinary Z# window package in a clean staging directory.
+set -euo pipefail
+project=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+if (( $# > 1 )); then echo 'Usage: tools/build-app [OUTPUT.zapp]' >&2; exit 2; fi
+output=${1:-$project/build/NotesOS.zapp}
+mkdir -p -- "$(dirname -- "$output")"
+outdir=$(cd -- "$(dirname -- "$output")" && pwd -P)
+work=$(mktemp -d -- "$outdir/.notesos-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+zsharp=${ZOS_ZSHARP:-${ZSHARP:-zsharp}}
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+mkdir -- "$work/NotesOS"
+for file in project.zsettings Main.zsharp Actions.zsharp Document.settings Editor.zss; do
+    cp -- "$project/$file" "$work/NotesOS/"
+done
+compiler_version=$("$zsharp" --version)
+if [[ $compiler_version == "Z# 1."* ]]; then
+    mkdir -- "$work/NotesOS/Bytecode"
+    actions=$work/NotesOS/Bytecode/Actions.zbc.bin
+    "$zsharp" compile "$work/NotesOS/Actions.zsharp" -o "$actions"
+    "$zsharp" check-bytecode "$actions"
+fi
+"$zsharp" package app "$work/NotesOS" NotesOS
+package=$work/NotesOS/Packages/NotesOS.zapp
+[[ -s $package ]]
+mv -fT -- "$package" "$output"
+printf '%s\n' "$output"

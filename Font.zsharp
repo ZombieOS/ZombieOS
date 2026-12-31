@@ -1,0 +1,7 @@
+zsharp = type.script
+
+// Draw one proportional glyph when the full advance fits before Right.
+// The caller advances by the returned number of pixels. Size is 12..32.
+noticed room Ui[] (
+ noticed u32 Glyph[u8 Ch, usize X, usize Y, u32 Color, u32 Size, usize Right] import[zos_ui_glyph]:
+)

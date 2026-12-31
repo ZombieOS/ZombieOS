@@ -1,0 +1,162 @@
+zsharp = type.script
+
+// Polled PCI Ethernet for RTL8168H (XID 541) and the RTL8139C+.
+// Both exchange Ethernet frames using the same little-endian, coherent DMA
+// descriptor format. Only the C+ device uses the legacy media/poll registers.
+noticed room Wired[] (
+ usize Registers = 0:
+ usize Pool = 0:
+ usize Physical = 0:
+ u32 Rx = 0:
+ u32 Tx = 0:
+ status Cplus = dead:
+ status Initialized = dead:
+
+ silent usize MapRegisters[u32 Address, out[usize] Unused] import[zos_map_rtl_net]:
+ // 32 receive and 8 transmit buffers. The 256-byte aligned rings start at
+ // offsets 0 and 512. All payload storage follows at offset 1024.
+ silent usize Buffer[u32 Slot] (feed(1024 + usize(Slot) * 1536):)
+ silent brain Refill[u32 Slot] (
+  usize At = Pool + usize(Slot) * 16:
+  u32 Flags = 0x80000600:
+  if[Slot == 31] (Flags = Kernel.bits.or(Flags, u32(0x40000000)):) else()
+  Kernel.memory.write32(At + 4, 0):
+  Kernel.memory.write64(At + 8, Physical + Function.call(Drivers.Realtek:Wired:Buffer [Slot])):
+  Kernel.memory.write32(At, Flags):
+ )
+ silent status WakePhy[] (
+  // For the 8168H the standard MII BMCR is GPHY OCP word 0xa400.
+  // Power up, leave isolation, enable and restart autonegotiation.
+  Kernel.memory.write8(Registers + 0x6f, Kernel.bits.or(Kernel.memory.read8(Registers + 0x6f),u8(0xc0))):
+  Kernel.memory.write32(Registers + 0xb8, 0x52000000):
+  u32 I = 0:
+  u32 Data = 0:
+  loop (
+   Data = Kernel.memory.read32(Registers + 0xb8):
+   if[Kernel.bits.and(Data, u32(0x80000000)) != 0] (loop.end:) else()
+   if[I >= 10] (feed(dead):) else()
+   Kernel.time.sleepMs(1): I = I + 1:
+  )
+  if[u16(Data) == 65535] (feed(dead):) else()
+  // Preserve the PHY's speed, duplex and advertisement configuration.
+  u32 Control = Kernel.bits.or(Kernel.bits.and(Data, u32(0x2140)), u32(0x1200)):
+  Kernel.memory.write32(Registers + 0xb8, Kernel.bits.or(u32(0xd2000000), Control)):
+  I = 0:
+  loop (
+   if[Kernel.bits.and(Kernel.memory.read32(Registers + 0xb8), u32(0x80000000)) == 0] (feed(alive):) else()
+   if[I >= 10] (feed(dead):) else()
+   Kernel.time.sleepMs(1): I = I + 1:
+  )
+  feed(dead):
+ )
+ noticed brain Start[u32 Address, u32 Id] (
+  Registers = Function.call(Drivers.Realtek:Wired:MapRegisters [Address,0]):
+  if[Registers == 0] (feed:) else()
+  Cplus = Id == 0x813910ec:
+  if[not Cplus and Kernel.bits.and(Kernel.bits.shiftRight(Kernel.memory.read32(Registers + 0x40),20),u32(0x7cf)) != 0x541] (
+   Kernel.serial.write("ZOS_RTL_NET_UNSUPPORTED_MAC\n"): feed:
+  ) else()
+  Kernel.memory.write16(Registers + 0x3c, 0):
+  Kernel.memory.write8(Registers + 0x37, 16):
+  u32 Wait = 0:
+  loop (
+   if[Kernel.bits.and(Kernel.memory.read8(Registers + 0x37),16) == 0] (loop.end:) else()
+   if[Wait >= 100] (Kernel.serial.write("ZOS_RTL_NET_RESET_TIMEOUT\n"): feed:) else()
+   Kernel.time.sleepMs(1): Wait = Wait + 1:
+  )
+  u32 MacLow = Kernel.memory.read32(Registers):
+  if[(MacLow == 0 and Kernel.memory.read16(Registers + 4) == 0) or Kernel.bits.and(MacLow,1) != 0] (feed:) else()
+  if[not Cplus] (
+   if[not Function.call(Drivers.Realtek:Wired:WakePhy [])] (
+    Kernel.serial.write("ZOS_RTL_NET_PHY_TIMEOUT\n"): feed:
+   ) else()
+  ) else()
+  Physical = Function.call(Memory:Dma:Allocate [62464,256]):
+  if[Physical == 0] (feed:) else()
+  Pool = Function.call(Memory:Dma:Virtual [Physical]):
+  u32 I = 0:
+  loop (
+   if[I == 32] (loop.end:) else()
+   Function.call(Drivers.Realtek:Wired:Refill [I]): I = I + 1:
+  )
+  Kernel.memory.write32(Pool + 512 + 7 * 16, 0x40000000):
+  Kernel.memory.write8(Registers + 0x50, 0xc0):
+  u16 Command = Kernel.bits.and(Kernel.memory.read16(Registers + 0xe0), u16(0xff8f)):
+  if[Cplus] (Command = Kernel.bits.or(Command,u16(3)):) else()
+  Kernel.memory.write16(Registers + 0xe0, Command):
+  Kernel.memory.write16(Registers + 0xda, 1522):
+  if[not Cplus] (
+   Kernel.memory.write8(Registers + 0xec, 0x3f):
+   // Allow incoming frames to pass the 8168H receive-data-valid gate.
+   Kernel.memory.write32(Registers + 0xf0, Kernel.bits.and(Kernel.memory.read32(Registers + 0xf0),u32(0xfff7ffff))):
+  ) else()
+  // High then low halves, since writing the low register latches the pair.
+  Kernel.memory.write32(Registers + 0x24,0): Kernel.memory.write32(Registers + 0x20,u32(Physical + 512)):
+  Kernel.memory.write32(Registers + 0xe8,0): Kernel.memory.write32(Registers + 0xe4,u32(Physical)):
+  Kernel.memory.write8(Registers + 0x50,0):
+  u32 Pci = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address,4]):
+  Kernel.io.write32(0xcf8, Address + 4): Kernel.io.write16(0xcfc, Kernel.bits.or(u16(Pci),u16(0x406))):
+  Kernel.memory.write16(Registers + 0x3c,0): Kernel.memory.write16(Registers + 0x3e,65535):
+  Kernel.memory.write8(Registers + 0x37,12):
+  u32 Tcr = Kernel.memory.read32(Registers + 0x40):
+  Kernel.memory.write32(Registers + 0x40, Kernel.bits.or(Tcr,u32(0x3000700))):
+  u32 Rcr = Kernel.memory.read32(Registers + 0x44):
+  // Receive local unicast and broadcasts. Disable runt/error acceptance,
+  // promiscuity and the stop bit, and select unlimited RX DMA bursts.
+  Rcr = Kernel.bits.or(Kernel.bits.and(Rcr, u32(0xfeffffc0)),u32(0x70a)):
+  if[Cplus] (Rcr = Kernel.bits.or(Rcr,u32(0xe000)):) else (
+   Rcr = Kernel.bits.or(Rcr,u32(0xc800)):
+  )
+  Kernel.memory.write32(Registers + 0x44,Rcr):
+  if[Kernel.bits.and(Kernel.memory.read8(Registers + 0x37),12) != 12] (
+   Kernel.memory.write8(Registers + 0x37,0):
+   Kernel.io.write32(0xcf8,Address + 4): Kernel.io.write16(0xcfc,Kernel.bits.and(u16(Pci),u16(0xfffb))):
+   feed:
+  ) else()
+  Initialized = alive:
+  if[Cplus] (Kernel.serial.write("ZOS_RTL8139CP_READY\n"):) else (Kernel.serial.write("ZOS_RTL8168H_READY\n"):)
+ )
+ noticed status Started[] (feed(Initialized):)
+ noticed status Link[] (
+  if[not Initialized] (feed(dead):) else()
+  if[Cplus] (feed(Kernel.bits.and(Kernel.memory.read8(Registers + 0x58), 4) == 0):) else()
+  u8 Phy = Kernel.memory.read8(Registers + 0x6c):
+  feed(Phy != 255 and Kernel.bits.and(Phy, 2) != 0):
+ )
+ noticed u8 MacByte[u32 I] (
+  if[not Initialized or I >= 6] (feed(0):) else()
+  feed(Kernel.memory.read8(Registers + I)):
+ )
+ noticed status Send[usize Frame, u32 Bytes] (
+  if[Frame == 0 or Bytes < 14 or Bytes > 1514 or not Function.call(Drivers.Realtek:Wired:Link [])] (feed(dead):) else()
+  usize At = Pool + 512 + usize(Tx) * 16:
+  if[Kernel.bits.and(Kernel.memory.read32(At), u32(0x80000000)) != 0] (feed(dead):) else()
+  usize Offset = Function.call(Drivers.Realtek:Wired:Buffer [Tx + 32]):
+  Function.call(Drivers.Net:Ethernet:Copy [Pool + Offset, Frame, Bytes]):
+  loop (
+   if[Bytes >= 60] (loop.end:) else()
+   Kernel.memory.write8(Pool + Offset + Bytes,0): Bytes = Bytes + 1:
+  )
+  u32 Flags = Kernel.bits.or(u32(0xb0000000),Bytes):
+  if[Tx == 7] (Flags = Kernel.bits.or(Flags,u32(0x40000000)):) else()
+  Kernel.memory.write32(At + 4,0): Kernel.memory.write64(At + 8,Physical + Offset):
+  Kernel.memory.write32(At,Flags):
+  Tx = (Tx + 1) % 8:
+  if[Cplus] (Kernel.memory.write8(Registers + 0xd9,0x40):) else (Kernel.memory.write8(Registers + 0x38,0x40):)
+  feed(alive):
+ )
+ noticed u32 Receive[usize Frame, u32 Capacity] (
+  if[Frame == 0 or Capacity < 14 or not Function.call(Drivers.Realtek:Wired:Link [])] (feed(0):) else()
+  u32 Flags = Kernel.memory.read32(Pool + usize(Rx) * 16):
+  if[Kernel.bits.and(Flags,u32(0x80000000)) != 0] (feed(0):) else()
+  u32 Bytes = Kernel.bits.and(Flags,u32(0x1fff)):
+  u32 Length = 0:
+  if[Kernel.bits.and(Flags,u32(0x30200000)) == 0x30000000 and Bytes >= 18 and Bytes <= 1518 and Bytes - 4 <= Capacity] (
+   Length = Bytes - 4:
+   Function.call(Drivers.Net:Ethernet:Copy [Frame,Pool + Function.call(Drivers.Realtek:Wired:Buffer [Rx]),Length]):
+  ) else()
+  Function.call(Drivers.Realtek:Wired:Refill [Rx]):
+  Rx = (Rx + 1) % 32:
+  feed(Length):
+ )
+)

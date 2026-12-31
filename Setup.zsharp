@@ -1,0 +1,908 @@
+zsharp = type.script
+
+// Guests never bind to a saved account. Only explicit installation can touch
+// a disk; confirmation is tied to the selected device and its capacity.
+noticed room Wizard[] (
+ u8 Page:
+ u8 Focus:
+ u32 Disk:
+ u32 ConfirmAddress:
+ u64 ConfirmSectors:
+ usize Buffer:
+ u32 EraseLen:
+ u32 Error:
+ usize Left:
+ usize Top:
+ usize Width:
+ usize Height:
+ status BackdropDirty:
+ status AnnouncePage:
+ status Diagnostics:
+ u8 MissingInputChecks:
+ u32 LockClock:
+ status Dirty:
+ status Done:
+ status LiveMedia:
+ status AfterInstall:
+ status Confirmed:
+ status StartDownload:
+ u32 LastPercent:
+ u8 WifiReturn:
+ u32 WifiRevision:
+ u32 WifiAddress:
+ status InstallBusy:
+ status LastButton:
+ u32 Frames:
+ u32 UsbHostStage:
+ u32 UsbController:
+ u32 UsbPorts:
+ u32 UsbDevices:
+ u32 UsbCommand:
+ u32 UsbCode:
+ u8 UsbKeyState:
+ u8 UsbMouseState:
+ u32 Ground = 0x101c18:
+ u32 Panel = 0x20352c:
+ u32 Inner = 0x2a4136:
+ u32 Border = 0x465e51:
+ u32 Text = 0xf1f7f2:
+ u32 Muted = 0xbccec2:
+ u32 Warn = 0xffc294:
+
+ noticed u32 Accent[] (
+  if[Function.call(Accounts:Store:Preference []) == 1] (feed(0x78e8ac):) else()
+  feed(0xa9fa69):
+ )
+
+ silent brain ClearText[] (
+  Kernel.memory.write64(Buffer, 0):
+  Kernel.memory.write64(Buffer + 8, 0):
+  EraseLen = 0:
+ )
+
+ silent brain Go[u8 Next] (
+  Function.call(Setup:Wizard:ClearText []):
+  if[Page == 13] (Function.call(WifiSettings:Networks:Cancel []):) else()
+  Page = Next: Focus = 0: Error = 0: Dirty = alive: BackdropDirty = alive: AnnouncePage = alive:
+  Diagnostics = dead: MissingInputChecks = 0:
+  if[Page == 12] (LockClock = Function.call(Taskbar:Chrome:ClockValue []):) else()
+ )
+
+ silent status CanDownload[] (
+  feed(Function.call(InstalledApps:Disk:BundleCount []) > 0 and not Function.call(InstalledApps:Disk:BundleInstalled [])):
+ )
+
+ silent brain Announce[] (
+  if[Page == 12] (
+   if[LiveMedia] (Kernel.serial.write("ZOS_SETUP_WELCOME\n"):) else()
+   Kernel.serial.write("ZOS_LOCK_READY\n"):
+  ) else if[Page == 0] (
+   Kernel.serial.write("ZOS_GUEST_READY\n"):
+  ) else if[Page == 3] (Kernel.serial.write("ZOS_SETUP_DESTINATION\n"):) else if[Page == 4] (
+   Kernel.serial.write("ZOS_INSTALL_CONFIRM\n"):
+  ) else if[Page == 5] (Kernel.serial.write("ZOS_INSTALL_CHECK_INTERNET\n"):) else if[Page == 6] (
+   Kernel.serial.write("ZOS_SETUP_INSTALLED\n"):
+  ) else if[Page == 7] (Kernel.serial.write("ZOS_SOFTWARE_CHOICE\n"):) else if[Page == 8] (
+   Kernel.serial.write("ZOS_SOFTWARE_DOWNLOAD\n"):
+  ) else if[Page == 9] (Kernel.serial.write("ZOS_SOFTWARE_FAILED\n"):) else if[Page == 10] (
+   Kernel.serial.write("ZOS_INSTALL_OFFLINE\n"):
+  ) else if[Page == 11] (Kernel.serial.write("ZOS_SOFTWARE_INSTALLED\n"):) else if[Page == 13] (
+   Kernel.serial.write("ZOS_SETUP_WIFI\n"):
+  ) else()
+ )
+
+ silent brain Layout[] (
+  usize W = Function.call(Compositor:Canvas:PrimaryWidth []):
+  usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+  Width = W - 32: if[Width > 782] (Width = 782:) else()
+  Height = H - 32: if[Height > 436] (Height = 436:) else()
+  Left = (W - Width) / 2: Top = (H - Height) / 2:
+ )
+
+ silent brain Round[usize X, usize Y, usize W, usize H, usize R, u32 Color] (
+  Kernel.graphics.rectangle(X + R, Y, W - 2 * R, H, Color):
+  Kernel.graphics.rectangle(X, Y + R, W, H - 2 * R, Color):
+  Kernel.graphics.circle(X + R, Y + R, R, Color):
+  Kernel.graphics.circle(X + W - R - 1, Y + R, R, Color):
+  Kernel.graphics.circle(X + R, Y + H - R - 1, R, Color):
+  Kernel.graphics.circle(X + W - R - 1, Y + H - R - 1, R, Color):
+ )
+
+ silent brain Box[usize X, usize Y, usize W, usize H, status Selected] (
+  u32 Edge = Border:
+  if[Selected] (Edge = Function.call(Setup:Wizard:Accent []):) else()
+  Function.call(Setup:Wizard:Round [Left + X, Top + Y, W, H, 7, Edge]):
+  Function.call(Setup:Wizard:Round [Left + X + 1, Top + Y + 1, W - 2, H - 2, 6, Inner]):
+ )
+
+ // The two rasterized ovals make the guest portrait independent of fonts.
+ silent brain Portrait[usize X, usize Y] (
+  Kernel.graphics.circle(X, Y, 49, 0x708b79):
+  u32 Row = 0:
+  loop (
+   if[Row > 96] (loop.end:) else()
+   u32 Distance = 0:
+   if[Row < 48] (Distance = 48 - Row:) else(Distance = Row - 48:)
+   u32 Half = 0:
+   loop (
+    if[(Half + 1) * (Half + 1) + Distance * Distance > 2304] (loop.end:) else()
+    Half = Half + 1:
+   )
+   u32 Red = 87 - Row * 42 / 96:
+   u32 Green = 137 - Row * 60 / 96:
+   u32 Blue = 104 - Row * 48 / 96:
+   Kernel.graphics.rectangle(X - usize(Half), Y - 48 + usize(Row), usize(Half * 2 + 1), 1, Red * 65536 + Green * 256 + Blue):
+   Row = Row + 1:
+  )
+  Kernel.graphics.circle(X, Y - 13, 13, 0xe2f4e5):
+  Row = 0:
+  loop (
+   if[Row >= 22] (loop.end:) else()
+   u32 Rise = 21 - Row:
+   u32 Half = 0:
+   loop (
+    if[(Half + 1) * (Half + 1) * 441 + Rise * Rise * 625 > 275625] (loop.end:) else()
+    Half = Half + 1:
+   )
+   Kernel.graphics.rectangle(X - usize(Half), Y + 5 + usize(Row), usize(Half * 2 + 1), 1, 0xe2f4e5):
+   Row = Row + 1:
+  )
+ )
+
+ silent brain AccentChoice[usize X, usize Y, u32 Choice] (
+  u32 Edge = Border:
+  u32 Tile = 0x20372b:
+  if[Function.call(Accounts:Store:Preference []) == Choice] (
+   Edge = Function.call(Setup:Wizard:Accent []): Tile = 0x304a39:
+  ) else()
+  Function.call(Setup:Wizard:Round [X, Y, 69, 29, 6, Edge]):
+  Function.call(Setup:Wizard:Round [X + 1, Y + 1, 67, 27, 5, Tile]):
+  if[Choice == 0] (
+   Kernel.graphics.circle(X + 15, Y + 14, 4, 0xa9fa69):
+   Kernel.graphics.text(X + 27, Y + 6, "Lime", Text, 13):
+  ) else (
+   Kernel.graphics.circle(X + 15, Y + 14, 4, 0x78e8ac):
+   Kernel.graphics.text(X + 27, Y + 6, "Mint", Text, 13):
+  )
+ )
+
+ // The two inputs are independent. Refresh only when the visible result changes.
+ silent brain SampleUsb[] (
+  u32 Index = Function.call(Drivers.Xhci:Host:DiagnosticHost []):
+  u32 Controller = Function.call(Drivers.Xhci:Host:DiagnosticAddress [Index]):
+  u32 Host = Function.call(Drivers.Xhci:Host:InputStage [Index]):
+  u32 Ports = Function.call(Drivers.Xhci:Host:ConnectedCount []):
+  u32 Devices = Function.call(Drivers.Usb:Devices:DeviceCount []):
+  u32 Command = Function.call(Drivers.Xhci:Host:FailedCommand [Index]):
+  u32 Code = Function.call(Drivers.Xhci:Host:FailedCode [Index]):
+  u8 K = 0:
+  if[Function.call(Drivers.Hid:Keyboard:KeyboardReady [])] (
+   K = 1: if[Function.call(Drivers.Hid:Keyboard:KeyboardInputSeen [])] (K = 2:) else()
+  ) else()
+  u8 M = 0:
+  if[Function.call(Drivers.Hid:Keyboard:MouseReady [])] (
+   M = 1:
+   if[Function.call(Drivers.Hid:Keyboard:MouseMotionSeen [])] (M = 3:) else if[Function.call(Drivers.Hid:Keyboard:MouseInputSeen [])] (M = 2:) else()
+  ) else()
+  if[Host != UsbHostStage or Controller != UsbController or Ports != UsbPorts or Devices != UsbDevices or
+     Command != UsbCommand or Code != UsbCode or K != UsbKeyState or M != UsbMouseState] (
+   UsbHostStage = Host: UsbController = Controller: UsbPorts = Ports: UsbDevices = Devices:
+   UsbCommand = Command: UsbCode = Code:
+   UsbKeyState = K: UsbMouseState = M: Dirty = alive:
+  ) else()
+ )
+
+ // Check after USB hotplug polling. An idle keyboard or mouse can stay silent
+ // indefinitely, so only missing devices (or a stopped host) trigger the panel.
+ silent brain CheckLockInput[] (
+  if[Function.call(Drivers.Xhci:Host:Ready []) != 0 and Function.call(Drivers.Hid:Keyboard:KeyboardReady []) and Function.call(Drivers.Hid:Keyboard:MouseReady [])] (
+   MissingInputChecks = 0:
+   if[Diagnostics] (Diagnostics = dead: BackdropDirty = alive: Dirty = alive:) else()
+   feed:
+  ) else()
+  if[MissingInputChecks < 7] (MissingInputChecks = MissingInputChecks + 1:) else()
+  if[MissingInputChecks == 7] (
+   if[not Diagnostics] (Diagnostics = alive: Dirty = alive:) else()
+   Function.call(Setup:Wizard:SampleUsb []):
+  ) else()
+ )
+
+ silent brain DrawUsb[usize Center, usize CardY] (
+  usize X = Center - 290:
+  usize HeightPx = 50:
+  if[CardY >= 80] (HeightPx = 72:) else()
+  usize Y = CardY - HeightPx - 6:
+  Function.call(Setup:Wizard:Round [X, Y, 580, HeightPx, 8, Panel]):
+  Kernel.graphics.text(X + 14, Y + 5, "USB CHECK 4", Function.call(Setup:Wizard:Accent []), 15):
+  usize HX = X + 141:
+  if[UsbHostStage <= 1] (
+   if[UsbController == 0] (Kernel.graphics.text(HX, Y + 5, "No xHCI controller found", Warn, 15):) else (
+    Kernel.graphics.text(HX, Y + 5, "Controller found, registers unavailable", Warn, 15):
+   )
+  ) else if[UsbHostStage == 2] (
+   Kernel.graphics.text(HX, Y + 5, "USB needs a DMA mapping", Warn, 15):
+  ) else if[UsbHostStage == 3] (Kernel.graphics.text(HX, Y + 5, "Controller registers unsupported", Warn, 15):) else if[UsbHostStage == 4] (
+   Kernel.graphics.text(HX, Y + 5, "Firmware handoff failed", Warn, 15):
+  ) else if[UsbHostStage == 5] (Kernel.graphics.text(HX, Y + 5, "Controller reset failed", Warn, 15):) else if[UsbHostStage == 6] (
+   Kernel.graphics.text(HX, Y + 5, "Transfer setup failed", Warn, 15):
+  ) else if[UsbHostStage == 7] (Kernel.graphics.text(HX, Y + 5, "USB controller running", Text, 15):) else (
+   Kernel.graphics.text(HX, Y + 5, "USB controller stopped", Warn, 15):
+  )
+  if[UsbController != 0] (
+   Kernel.graphics.text(X + 475, Y + 6, "PCI", Muted, 13):
+   Function.call(Setup:Wizard:Hex2 [UsbController / 65536 % 256,X + 505,Y + 9]):
+   Kernel.graphics.text(X + 517,Y + 9,":",Muted,1):
+   Function.call(Setup:Wizard:Hex2 [UsbController / 2048 % 32,X + 523,Y + 9]):
+   Kernel.graphics.text(X + 535,Y + 9,".",Muted,1):
+   Kernel.graphics.number(X + 541,Y + 9,u64(UsbController / 256 % 8),Text,1):
+  ) else()
+  usize Row = Y + 28:
+  if[UsbKeyState == 0] (Kernel.graphics.text(X + 14, Row, "Keyboard unavailable", Muted, 14):) else if[UsbKeyState == 1] (
+   Kernel.graphics.text(X + 14, Row, "Keyboard ready - press a key", Text, 14):
+  ) else (Kernel.graphics.text(X + 14, Row, "Keyboard input seen", Text, 14):)
+  if[UsbMouseState == 0] (Kernel.graphics.text(X + 300, Row, "Mouse unavailable", Muted, 14):) else if[UsbMouseState == 1] (
+   Kernel.graphics.text(X + 300, Row, "Mouse ready - move the mouse", Text, 14):
+  ) else if[UsbMouseState == 2] (
+   Kernel.graphics.text(X + 300, Row, "Mouse report seen - move the mouse", Text, 14):
+  ) else (Kernel.graphics.text(X + 300, Row, "Mouse movement seen", Text, 14):)
+  if[HeightPx == 72] (
+   Row = Y + 50:
+   Kernel.graphics.text(X + 14, Row, "Connected ports", Muted, 13):
+   Kernel.graphics.number(X + 122, Row, u64(UsbPorts), Text, 13):
+   Kernel.graphics.text(X + 161, Row, "Devices", Muted, 13):
+   Kernel.graphics.number(X + 213, Row, u64(UsbDevices), Text, 13):
+   if[UsbCommand != 0] (
+    Kernel.graphics.text(X + 300, Row, "Failed command", Muted, 13):
+    Kernel.graphics.number(X + 404, Row, u64(UsbCommand), Warn, 13):
+    Kernel.graphics.text(X + 437, Row, "Code", Muted, 13):
+    Kernel.graphics.number(X + 476, Row, u64(UsbCode), Warn, 13):
+   ) else()
+  ) else()
+ )
+
+ silent brain LockArt[u32 Mode, u32 Clock] import[zos_lock_art]:
+
+ silent brain OptionsButton[] (
+  usize W = Function.call(Compositor:Canvas:PrimaryWidth []): usize Y = Function.call(Compositor:Canvas:PrimaryHeight []) - 54:
+  Function.call(Setup:Wizard:Round [W - 178, Y, 158, 40, 8, 0x182e27]):
+  if[LiveMedia] (Kernel.graphics.text(W - 165, Y + 11, "Install options", Text, 14):) else (
+   Kernel.graphics.text(W - 165, Y + 11, "Optional apps", Text, 14):
+  )
+  Function.call(Setup:Wizard:Round [W - 63, Y + 9, 31, 22, 4, 0x364c3d]):
+  Kernel.graphics.text(W - 55, Y + 12, "F2", Text, 12):
+ )
+
+ silent brain Welcome[] (
+  usize W = Function.call(Compositor:Canvas:PrimaryWidth []):
+  usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+  usize Center = W / 2:
+  usize Y = H / 2 - 139:
+  u32 AccentColor = Function.call(Setup:Wizard:Accent []):
+  Function.call(Setup:Wizard:Portrait [Center, Y + 75]):
+  Kernel.graphics.text(Center - 45, Y + 137, "Guest", Text, 32):
+  Kernel.graphics.text(Center - 59, Y + 178, "Temporary session", Muted, 13):
+  Function.call(Setup:Wizard:Round [Center - 89, Y + 204, 178, 37, 6, AccentColor]):
+  Kernel.graphics.text(Center - 24, Y + 214, "Sign in", Ground, 15):
+  if[Diagnostics] (Function.call(Setup:Wizard:DrawUsb [Center, Y]):) else()
+
+  usize FY = H - 54:
+  if[LiveMedia] (
+   Function.call(Setup:Wizard:Round [20, FY, 263, 40, 8, 0x21352b]):
+   Kernel.graphics.text(31, FY + 12, "Desktop accent", Text, 13):
+   Function.call(Setup:Wizard:AccentChoice [136, FY + 5, 0]):
+   Function.call(Setup:Wizard:AccentChoice [210, FY + 5, 1]):
+  ) else()
+  Function.call(Setup:Wizard:Round [W - 296, FY, 112, 40, 8, 0x21352b]):
+  Kernel.graphics.text(W - 286, FY + 11, "USB input", Text, 14):
+  Kernel.graphics.text(W - 215, FY + 12, "F1", Muted, 12):
+  Function.call(Setup:Wizard:OptionsButton []):
+ )
+
+ silent brain FooterButton[status Disabled] (
+  u32 Color = Function.call(Setup:Wizard:Accent []):
+  u32 Label = Ground:
+  if[Disabled] (Color = Inner: Label = Muted:) else()
+  Function.call(Setup:Wizard:Round [Left + Width - 240, Top + Height - 60, 208, 36, 7, Color]):
+  usize X = Left + Width - 226:
+  usize Y = Top + Height - 52:
+  if[Page == 6 or Page == 11 or (Page == 7 and Focus == 0)] (Kernel.graphics.text(X, Y, "Continue", Label, 15):) else()
+  if[Page == 7 and Focus == 1] (Kernel.graphics.text(X, Y, "Install apps", Label, 15):) else()
+  if[Page == 9 or Page == 10] (Kernel.graphics.text(X, Y, "Retry", Label, 15):) else()
+  if[Page == 3 and Focus == 0] (Kernel.graphics.text(X, Y, "Try live", Label, 15):) else()
+  if[Page == 3 and Focus == 1] (Kernel.graphics.text(X, Y, "Review disk", Label, 15):) else()
+  if[Page == 4] (Kernel.graphics.text(X, Y, "Erase disk", Label, 15):) else()
+ )
+
+ silent brain EraseField[usize Y] (
+  Function.call(Setup:Wizard:Box [32, Y, Width - 64, 31, alive]):
+  u32 I = 0:
+  loop (
+   if[I >= EraseLen] (loop.end:) else()
+   u8 Ch = Kernel.memory.read8(Buffer + usize(I)):
+   Function.call(Input.Text:Font:Glyph [Ch, Left + 44 + usize(I) * 7, Top + Y + 11, Text, 1]):
+   I = I + 1:
+  )
+  Kernel.graphics.rectangle(Left + 44 + usize(EraseLen) * 7, Top + Y + 8, 1, 15, Function.call(Setup:Wizard:Accent [])):
+ )
+
+ // Real PCI bus, device and function identify a target if models match.
+ silent brain Hex2[u32 Value, usize X, usize Y] (
+  u32 N = 0:
+  loop (
+   if[N == 2] (loop.end:) else()
+   u32 Digit = Value % 16:
+   if[N == 0] (Digit = Value / 16 % 16:) else()
+   u8 Ch = u8(Digit + 48):
+   if[Digit > 9] (Ch = u8(Digit + 55):) else()
+   Function.call(Input.Text:Font:Glyph [Ch, X + usize(N) * 6, Y, Text, 1]):
+   N = N + 1:
+  )
+ )
+
+ silent brain DiskName[usize X, usize Y] (
+  u32 A = Function.call(Drivers.Internal:Disk:Address [Disk]):
+  Kernel.graphics.text(X, Y, "Internal disk", Text, 1):
+  Kernel.graphics.number(X + 88, Y, u64(Disk + 1), Text, 1):
+  Kernel.graphics.text(X + 126, Y, "PCI", Muted, 1):
+  Function.call(Setup:Wizard:Hex2 [A / 65536 % 256, X + 150, Y]):
+  Kernel.graphics.text(X + 162, Y, ":", Muted, 1):
+  Function.call(Setup:Wizard:Hex2 [A / 2048 % 32, X + 168, Y]):
+  Kernel.graphics.text(X + 180, Y, ".", Muted, 1):
+  Kernel.graphics.number(X + 186, Y, u64(A / 256 % 8), Text, 1):
+  Kernel.graphics.text(X + 216, Y, "MiB", Muted, 1):
+  Kernel.graphics.number(X + 244, Y, Function.call(Drivers.Internal:Disk:Capacity [Disk]) / 2048, Text, 1):
+  if[Function.call(Drivers.Internal:Disk:Kind [Disk]) == 2] (
+   Kernel.graphics.text(X + 360, Y, "Namespace", Muted, 1):
+   Kernel.graphics.number(X + 424, Y, u64(Function.call(Drivers.Internal:Disk:NamespaceId [Disk])), Text, 1):
+  ) else()
+ )
+
+ silent brain DiskModel[usize X, usize Y] (
+  u32 I = 0:
+  loop (
+   if[I >= 40] (loop.end:) else()
+   u8 Ch = Function.call(Drivers.Internal:Disk:ModelByte [Disk, I]):
+   if[Ch == 0] (loop.end:) else()
+   Function.call(Input.Text:Font:Glyph [Ch, X + usize(I) * 6, Y, Muted, 1]):
+   I = I + 1:
+  )
+  if[I == 0] (Kernel.graphics.text(X, Y, "Virtio block disk", Muted, 1):) else()
+  if[Function.call(Drivers.Internal:Disk:SerialByte [Disk, 0]) != 0] (
+   Kernel.graphics.text(X + 255, Y, "Serial", Muted, 1):
+   I = 0:
+   loop (
+    if[I >= 20] (loop.end:) else()
+    u8 Ch = Function.call(Drivers.Internal:Disk:SerialByte [Disk, I]):
+    if[Ch == 0] (loop.end:) else()
+    Function.call(Input.Text:Font:Glyph [Ch, X + 302 + usize(I) * 6, Y, Text, 1]):
+    I = I + 1:
+   )
+  ) else()
+ )
+
+ silent status EraseMatches[] (
+  if[EraseLen != 5] (feed(dead):) else()
+  feed(Kernel.memory.read8(Buffer) == 69 and Kernel.memory.read8(Buffer + 1) == 82 and
+       Kernel.memory.read8(Buffer + 2) == 65 and Kernel.memory.read8(Buffer + 3) == 83 and Kernel.memory.read8(Buffer + 4) == 69):
+ )
+
+ silent brain DrawError[] (
+  usize X = Left + 32:
+  usize Y = Top + Height - 81:
+  if[Error == 10] (Kernel.graphics.text(X, Y, "This disk is unavailable for installation.", Warn, 13):) else()
+  if[Error == 11] (Kernel.graphics.text(X, Y, "Type ERASE to confirm, or go back to keep the disk.", Warn, 13):) else()
+  if[Error == 12] (Kernel.graphics.text(X, Y, "Installation failed. The target may be partially overwritten.", Warn, 13):) else()
+ )
+
+ silent brain Draw[] (
+  Function.call(Desktop:Shell:HideCursor []):
+  u32 AccentColor = Function.call(Setup:Wizard:Accent []):
+  usize X = Left + 32:
+  usize Y = Top:
+  status FirstDraw = AnnouncePage:
+  AnnouncePage = dead:
+  if[BackdropDirty] (
+   if[Page == 12] (Function.call(Setup:Wizard:LockArt [0,LockClock]):) else if[Page == 0] (
+    Function.call(Setup:Wizard:LockArt [1,0]):
+   ) else (Function.call(Appearance:Backdrop:Draw []):)
+   BackdropDirty = dead:
+  ) else()
+  if[Page == 12 or Page == 0] (
+   if[Page == 12] (
+    Function.call(Setup:Wizard:OptionsButton []):
+    if[Diagnostics] (
+     Function.call(Setup:Wizard:DrawUsb [Function.call(Compositor:Canvas:PrimaryWidth []) / 2, Function.call(Compositor:Canvas:PrimaryHeight []) - 82]):
+    ) else()
+   ) else (Function.call(Setup:Wizard:Welcome []):)
+   Dirty = dead:
+   if[FirstDraw] (Function.call(Compositor:Canvas:Present []): Function.call(Setup:Wizard:Announce []):) else()
+   feed:
+  ) else()
+  Function.call(Setup:Wizard:Round [Left + 2, Top + 4, Width, Height, 13, 0x101e17]):
+  Function.call(Setup:Wizard:Round [Left, Top, Width, Height, 13, Border]):
+  Function.call(Setup:Wizard:Round [Left + 1, Top + 1, Width - 2, Height - 2, 12, Panel]):
+  Kernel.graphics.text(X, Y + 20, "ZombieOS Setup", Muted, 14):
+  if[Page == 13] (
+   Function.call(Setup:Wizard:Box [Width - 232,16,94,28,dead]):
+   Kernel.graphics.text(Left + Width - 220,Y + 22,"Esc   Back",Text,13):
+   Function.call(Setup:Wizard:Box [Width - 128,16,96,28,dead]):
+   Kernel.graphics.text(Left + Width - 116,Y + 22,"R   Retry",Text,13):
+   Function.call(WifiSettings:Networks:Draw [Left,Top,Width,Height,AccentColor]):
+   Dirty = dead:
+   if[FirstDraw] (Function.call(Compositor:Canvas:Present []): Function.call(Setup:Wizard:Announce []):) else()
+   feed:
+  ) else()
+  if[Page == 3] (
+   Function.call(Setup:Wizard:Box [Width - 120, 16, 88, 28, dead]):
+   Kernel.graphics.text(Left + Width - 108, Y + 22, "Esc   Back", Text, 13):
+  ) else()
+  if[Page == 3] (
+   Kernel.graphics.text(X, Y + 62, "Where to run ZombieOS", Text, 27):
+   Kernel.graphics.text(X, Y + 103, "Try the live system or install a bootable copy on a disk.", Muted, 14):
+   Function.call(Setup:Wizard:Box [32, 126, Width - 64, 50, Focus == 0]):
+   Kernel.graphics.text(X + 13, Y + 130, "Try ZombieOS", Text, 17):
+   Kernel.graphics.text(X + 13, Y + 153, "Continue here as a guest.", Muted, 13):
+   u32 Count = Function.call(Drivers.Internal:Disk:Count []):
+   Function.call(Setup:Wizard:Box [32, 185, Width - 64, 77, Focus == 1]):
+   if[Count > 0] (
+    Kernel.graphics.text(X + 13, Y + 190, "Install to internal disk", Text, 17):
+    Function.call(Setup:Wizard:DiskName [X + 13, Y + 226]):
+    Function.call(Setup:Wizard:DiskModel [X + 13, Y + 245]):
+    if[not Function.call(Install:Engine:Available [Disk])] (Kernel.graphics.text(X + 13, Y + 272, "Target unavailable for installation", Warn, 1):) else()
+    if[Count > 1] (
+     Kernel.graphics.text(Left + Width - 104, Y + 201, "[<]  [>]", AccentColor, 1):
+    ) else()
+   ) else (
+    Kernel.graphics.text(X + 13, Y + 190, "No supported internal disk detected", Muted, 17):
+    Kernel.graphics.text(X + 13, Y + 216, "Attach a writable internal disk to enable installation.", Muted, 13):
+   )
+   Kernel.graphics.text(X, Y + Height - 46, "Up / Down   Choose       Left / Right   Disk", Muted, 1):
+  ) else if[Page == 4] (
+   Kernel.graphics.text(X, Y + 62, "Erase this entire disk?", Text, 27):
+   Function.call(Setup:Wizard:DiskName [X, Y + 116]):
+   Function.call(Setup:Wizard:DiskModel [X, Y + 135]):
+   Kernel.graphics.text(X, Y + 155, "Installing overwrites every sector on the selected internal disk.", Warn, 13):
+   Kernel.graphics.text(X, Y + 174, "All partitions, operating systems, and files on this disk will be lost.", Warn, 13):
+   Kernel.graphics.text(X, Y + 211, "Type ERASE to confirm this disk, then press Enter.", Text, 13):
+   Function.call(Setup:Wizard:EraseField [230]):
+   Function.call(Setup:Wizard:Box [32, Height - 60, 116, 36, dead]):
+   Kernel.graphics.text(X + 14, Y + Height - 52, "Esc   Cancel", Text, 13):
+  ) else if[Page == 5 or Page == 10] (
+   if[Page == 5] (
+    Kernel.graphics.text(X, Y + 62, "Checking your internet connection", Text, 27):
+    Kernel.graphics.text(X, Y + 128, "Contacting www.zombieos.com over HTTPS.", Muted, 15):
+   ) else (
+    Kernel.graphics.text(X, Y + 62, "Connect to the internet", Text, 27):
+    Kernel.graphics.text(X, Y + 125, "Setup could not reach www.zombieos.com over HTTPS.", Text, 15):
+    Kernel.graphics.text(X, Y + 154, "Connect a supported network adapter, then choose Retry.", Muted, 14):
+    Kernel.graphics.text(X, Y + 181, "You can also try the live Guest desktop offline.", Muted, 14):
+   )
+   Function.call(Setup:Wizard:Box [32, Height - 60, 135, 36, dead]):
+   Kernel.graphics.text(X + 14, Y + Height - 52, "Esc   Back", Text, 13):
+  ) else if[Page == 7] (
+   Kernel.graphics.text(X, Y + 62, "Choose your apps", Text, 27):
+   Kernel.graphics.text(X, Y + 103, "Settings and File Explorer are included with the core system.", Muted, 14):
+   Function.call(Setup:Wizard:Box [32, 135, Width - 64, 52, Focus == 0]):
+   if[AfterInstall] (Kernel.graphics.text(X + 13, Y + 140, "Core apps only", Text, 17):) else (
+    Kernel.graphics.text(X + 13, Y + 140, "Keep current apps", Text, 17):
+   )
+   Kernel.graphics.text(X + 13, Y + 163, "Continue with the apps already on this disk.", Muted, 13):
+   Function.call(Setup:Wizard:Box [32, 196, Width - 64, 54, Focus == 1]):
+   if[Function.call(InstalledApps:Disk:BundleInstalled [])] (
+    Kernel.graphics.text(X + 13, Y + 201, "Optional apps installed", Muted, 17):
+    Kernel.graphics.text(X + 13, Y + 224, "Open the app list in Start to launch or remove them.", Muted, 13):
+   ) else if[Function.call(InstalledApps:Disk:BundleCount []) == 0] (
+    Kernel.graphics.text(X + 13, Y + 201, "No compatible optional apps", Muted, 17):
+    Kernel.graphics.text(X + 13, Y + 224, "This release includes only the core apps.", Muted, 13):
+   ) else (
+    Kernel.graphics.text(X + 13, Y + 201, "Download optional apps", Text, 17):
+    Kernel.graphics.text(X + 13, Y + 224, "Install compatible apps and games from www.zombieos.com.", Muted, 13):
+   )
+   if[Function.call(Setup:Wizard:CanDownload [])] (
+    Kernel.graphics.text(X, Y + 265, "Download size in bytes", Muted, 13):
+    Kernel.graphics.number(X + 153, Y + 265, u64(Function.call(InstalledApps:Disk:BundleTotalBytes [])), Text, 13):
+   ) else()
+   u32 Skipped = Function.call(InstalledApps:Disk:BundleSkipped []):
+   if[Skipped > 0] (
+    Kernel.graphics.text(X + 252, Y + 265, "Incompatible files skipped", Muted, 13):
+    Kernel.graphics.number(X + 416, Y + 265, u64(Skipped), Text, 13):
+   ) else()
+   Kernel.graphics.text(X, Y + Height - 46, "Up / Down   Choose", Muted, 1):
+  ) else if[Page == 8] (
+   Kernel.graphics.text(X, Y + 62, "Installing optional apps", Text, 27):
+   Kernel.graphics.text(X, Y + 120, "Downloading and verifying packages from www.zombieos.com.", Muted, 14):
+   Kernel.graphics.rectangle(X, Y + 176, Width - 64, 6, Border):
+   Kernel.graphics.rectangle(X, Y + 176, (Width - 64) * usize(LastPercent) / 100, 6, AccentColor):
+   Kernel.graphics.number(X, Y + 193, u64(LastPercent), Text, 15):
+   Kernel.graphics.text(X + 34, Y + 193, "%", Text, 15):
+   Kernel.graphics.text(X, Y + 225, "Bytes received", Muted, 13):
+   Kernel.graphics.number(X + 110, Y + 224, u64(Function.call(InstalledApps:Disk:BundleDoneBytes [])), Text, 14):
+   Kernel.graphics.text(X + 220, Y + 225, "of", Muted, 13):
+   Kernel.graphics.number(X + 246, Y + 224, u64(Function.call(InstalledApps:Disk:BundleTotalBytes [])), Text, 14):
+  ) else if[Page == 9] (
+   Kernel.graphics.text(X, Y + 62, "Optional apps could not be installed", Text, 26):
+   u32 Reason = Function.call(InstalledApps:Disk:BundleError []):
+   if[Reason == 1] (Kernel.graphics.text(X, Y + 126, "The installed app storage is unavailable.", Warn, 15):) else if[Reason == 2] (
+    Kernel.graphics.text(X, Y + 126, "The app storage has insufficient space for this release.", Warn, 15):
+   ) else if[Reason == 3] (Kernel.graphics.text(X, Y + 126, "The disk could not save the package.", Warn, 15):) else if[Reason == 4] (
+    Kernel.graphics.text(X, Y + 126, "The downloaded package could not be verified.", Warn, 15):
+   ) else (Kernel.graphics.text(X, Y + 126, "The download could not be completed.", Warn, 15):)
+   Kernel.graphics.text(X, Y + 163, "Retry now or choose Skip to finish with the apps on disk.", Muted, 14):
+  ) else if[Page == 11] (
+   Kernel.graphics.text(X, Y + 62, "Your apps are ready", Text, 27):
+   Kernel.graphics.text(X, Y + 125, "Find your optional apps and games in the Start menu.", Text, 15):
+   u32 Skipped = Function.call(InstalledApps:Disk:BundleSkipped []):
+   if[Skipped > 0] (
+    Kernel.graphics.text(X, Y + 165, "Packages incompatible with this release", Muted, 14):
+    Kernel.graphics.number(X + 291, Y + 165, u64(Skipped), Text, 14):
+   ) else()
+  ) else if[Page == 6] (
+   Kernel.graphics.text(X, Y + 62, "ZombieOS is installed", Text, 27):
+   Kernel.graphics.text(X, Y + 128, "The system and your desktop accent are on the selected disk.", Text, 14):
+   Kernel.graphics.text(X, Y + 167, "Start a guest session now. On your next boot, remove the ISO", Muted, 14):
+   Kernel.graphics.text(X, Y + 185, "and choose the installed disk.", Muted, 14):
+  ) else()
+  if[Page == 9 or Page == 10] (
+   Function.call(Setup:Wizard:Box [32,210,185,34,Focus == 1]):
+   Kernel.graphics.text(X + 13,Y + 219,"Wi-Fi networks   (W)",Text,14):
+  ) else()
+  if[Page == 8 or Page == 9] (
+   Function.call(Setup:Wizard:Box [32, Height - 60, 135, 36, dead]):
+   Kernel.graphics.text(X + 14, Y + Height - 52, "Esc   Skip", Text, 13):
+  ) else()
+  if[Page != 5 and Page != 8] (
+   Function.call(Setup:Wizard:FooterButton [Page == 4 and not Function.call(Setup:Wizard:EraseMatches [])]):
+  ) else()
+  Function.call(Setup:Wizard:DrawError []):
+  Dirty = dead:
+  if[FirstDraw] (Function.call(Compositor:Canvas:Present []): Function.call(Setup:Wizard:Announce []):) else()
+ )
+
+ // Clear erased confirmation input and enforce its buffer capacity.
+ silent u32 Edit[usize At, u32 Length, u32 Capacity, u32 Key] (
+  if[Key == 8] (
+   if[Length > 0] (Length = Length - 1: Kernel.memory.write8(At + usize(Length), 0):) else()
+  ) else if[Key >= 32 and Key <= 126 and Length < Capacity] (
+   Kernel.memory.write8(At + usize(Length), u8(Key)):
+   Length = Length + 1:
+  ) else()
+  feed(Length):
+ )
+
+ silent brain EnterGuest[] (
+  Done = alive:
+  Kernel.serial.write("ZOS_GUEST_SESSION\n"):
+ )
+
+ silent brain Advance[] (
+  Error = 0: Dirty = alive:
+  if[Page == 0] (Function.call(Setup:Wizard:EnterGuest []):) else if[Page == 3] (
+   if[Focus == 0] (Function.call(Setup:Wizard:EnterGuest []):) else (
+    if[not Function.call(Install:Engine:Available [Disk])] (Error = 10: feed:) else()
+    ConfirmAddress = Function.call(Drivers.Internal:Disk:Address [Disk]):
+    ConfirmSectors = Function.call(Drivers.Internal:Disk:Capacity [Disk]):
+    ConfirmDevice = Function.call(Install:Engine:Identity [Disk]):
+    Function.call(Setup:Wizard:Go [4]):
+   )
+  ) else if[Page == 4] (
+   if[not Function.call(Setup:Wizard:EraseMatches [])] (Error = 11: feed:) else()
+   Confirmed = alive:
+   Function.call(Setup:Wizard:Go [5]):
+  ) else if[Page == 10] (
+   Confirmed = dead: Function.call(Setup:Wizard:Go [5]):
+  ) else if[Page == 7] (
+   if[Focus == 0] (Function.call(Setup:Wizard:FinishSoftware []):) else (Function.call(Setup:Wizard:StartSoftware []):)
+  ) else if[Page == 9] (Function.call(Setup:Wizard:StartSoftware []):) else if[Page == 11] (
+   Function.call(Setup:Wizard:FinishSoftware []):
+  ) else if[Page == 6] (AfterInstall = dead: Function.call(Setup:Wizard:Go [12]):) else()
+ )
+
+ silent brain FinishSoftware[] (
+  if[AfterInstall] (Function.call(Setup:Wizard:Go [6]):) else (Function.call(Setup:Wizard:Go [12]):)
+ )
+
+ silent brain StartSoftware[] (
+  StartDownload = alive: LastPercent = 0:
+  Function.call(Setup:Wizard:Go [8]):
+ )
+
+ // Give each new page a frame to paint before bounded network or disk I/O.
+ silent brain Work[] (
+  if[BackdropDirty] (feed:) else()
+  if[Page == 5] (
+   if[not Confirmed] (
+    if[Function.call(Install:Engine:CheckInternet [])] (Function.call(Setup:Wizard:Go [3]):) else (Function.call(Setup:Wizard:Go [10]):)
+    feed:
+   ) else()
+   Confirmed = dead:
+   u32 Result = Function.call(Install:Engine:Install [Disk,ConfirmAddress,ConfirmSectors,ConfirmDevice]):
+   InstallBusy = dead:
+   Function.call(Input:Keys:Reset []):
+   if[Result == 1] (
+    LiveMedia = dead: AfterInstall = alive:
+    Function.call(Preloads:Store:Load [Disk,75776]):
+    Function.call(Setup:Wizard:Go [7]):
+   ) else if[Result == 2] (Function.call(Setup:Wizard:Go [10]):) else (
+    Function.call(Setup:Wizard:Go [3]):
+    if[Result == 0] (Error = 10:) else (Error = 12:)
+   )
+  ) else if[Page == 8] (
+   if[StartDownload] (
+    StartDownload = dead:
+    if[not Function.call(InstalledApps:Disk:BundleStart [])] (Function.call(Setup:Wizard:Go [9]): feed:) else()
+    Dirty = alive: feed:
+   ) else()
+   u32 Result = Function.call(InstalledApps:Disk:BundleStep []):
+   if[Result == 0] (Function.call(Setup:Wizard:Go [9]):) else if[Result == 2] (
+    Function.call(Setup:Wizard:Go [11]):
+   ) else (
+    u32 Percent = Function.call(InstalledApps:Disk:BundleProgress []):
+    if[Percent != LastPercent] (LastPercent = Percent: Dirty = alive:) else()
+   )
+  ) else()
+ )
+
+ noticed brain BeginWrite[] (
+  Function.call(Desktop:Shell:HideCursor []):
+  Kernel.graphics.clear(Ground):
+  Function.call(Setup:Wizard:Round [Left, Top, Width, Height, 14, Panel]):
+  Kernel.graphics.text(Left + 32, Top + 65, "Installing ZombieOS", Text, 27):
+  Function.call(Setup:Wizard:DiskName [Left + 32, Top + 127]):
+  Kernel.graphics.text(Left + 32, Top + 180, "Overwriting the disk and verifying the installation.", Muted, 14):
+  Kernel.graphics.text(Left + 32, Top + 203, "Keep the machine powered on.", Muted, 14):
+  BarX = Left + 32: BarY = Top + 245: BarWidth = Width - 64:
+  Kernel.graphics.rectangle(BarX, BarY, BarWidth, 5, Border):
+  InstallBusy = alive:
+  Function.call(Compositor:Canvas:Present []):
+  Kernel.serial.write("ZOS_SETUP_INSTALL_STARTED\n"):
+ )
+
+ // The installer may supply whole-device progress while it owns the disk.
+ usize BarX:
+ usize BarY:
+ usize BarWidth:
+ u64 ConfirmDevice:
+ status Initialized:
+ noticed brain Progress[u32 Percent] (
+  if[InstallBusy and Percent <= 100] (
+   Kernel.graphics.rectangle(BarX, BarY, BarWidth * usize(Percent) / 100, 5, Function.call(Setup:Wizard:Accent [])):
+   Function.call(Compositor:Canvas:Present []):
+  ) else()
+ )
+
+ silent brain NextDisk[status Forward] (
+  u32 Count = Function.call(Drivers.Internal:Disk:Count []):
+  if[Count == 0] (feed:) else()
+  Focus = 1: Error = 0: Dirty = alive:
+  if[Forward] (Disk = (Disk + 1) % Count:) else (Disk = (Disk + Count - 1) % Count:)
+ )
+
+ silent brain OpenWifi[] (
+  WifiReturn = Page: Confirmed = dead:
+  Function.call(Setup:Wizard:Go [13]):
+  Function.call(Input:Keys:Reset []):
+ )
+ silent brain WifiRetry[] (
+  Function.call(Setup:Wizard:Go [WifiReturn]):
+  Function.call(Setup:Wizard:Advance []):
+ )
+ silent brain Back[] (
+  if[Page == 13] (Function.call(Setup:Wizard:Go [WifiReturn]): feed:) else()
+  if[Page == 0 or Page == 3 or Page == 5 or Page == 10] (Confirmed = dead: Function.call(Setup:Wizard:Go [12]):) else if[Page == 4] (
+   Function.call(Setup:Wizard:Go [3]):
+  ) else if[Page == 7 or Page == 8 or Page == 9 or Page == 11] (
+   if[Page == 8 and not StartDownload] (Function.call(InstalledApps:Disk:BundleCancel []):) else()
+   Function.call(Setup:Wizard:FinishSoftware []):
+  ) else()
+ )
+
+ silent brain Options[] (
+  if[LiveMedia] (Confirmed = dead: Function.call(Setup:Wizard:Go [5]):) else (
+   AfterInstall = dead: Function.call(Setup:Wizard:Go [7]):
+  )
+ )
+
+ silent brain ChooseAccent[u32 Value] (
+  Function.call(Accounts:Store:SetPreference [Value]):
+  Dirty = alive:
+ )
+
+ silent brain Key[u32 Code] (
+  if[Page == 13] (
+   if[Function.call(WifiSettings:Networks:Prompt [])] (
+    if[Function.call(WifiSettings:Networks:EditKey [Code])] (Dirty = alive:) else()
+   ) else if[Code == 27] (Function.call(Setup:Wizard:Back []):) else if[Code == 114 or Code == 82] (
+    Function.call(Setup:Wizard:WifiRetry []):
+   ) else if[Code == 115 or Code == 83] (Dirty = Function.call(WifiSettings:Networks:Scan []) or Dirty:) else if[Code == 100 or Code == 68] (
+    Dirty = Function.call(WifiSettings:Networks:Disconnect []) or Dirty:
+   ) else if[Code == 256 or Code == 257] (Dirty = Function.call(WifiSettings:Networks:Step [Code == 257]) or Dirty:) else if[Code == 13] (
+    Dirty = Function.call(WifiSettings:Networks:Select []) or Dirty:
+   ) else()
+   feed:
+  ) else()
+  if[Page == 9 or Page == 10] (
+   if[Code == 9 or Code == 263] (Focus = 1 - Focus: Dirty = alive: feed:) else()
+   if[Code == 119 or Code == 87 or (Focus == 1 and Code == 13)] (Function.call(Setup:Wizard:OpenWifi []): feed:) else()
+  ) else()
+  if[Page == 12] (
+   if[Code == 264] (Function.call(Setup:Wizard:Options []):) else (
+    Function.call(Setup:Wizard:Go [0]):
+    Function.call(Input:Keys:Reset []):
+   )
+   feed:
+  ) else()
+  if[Page == 0 and Code == 265] (
+   Diagnostics = not Diagnostics: BackdropDirty = alive: Dirty = alive: feed:
+  ) else()
+  if[Code == 13] (Function.call(Setup:Wizard:Advance []): feed:) else()
+  if[Code == 27] (Function.call(Setup:Wizard:Back []): feed:) else()
+  if[Page == 0] (
+   if[Code == 264] (Function.call(Setup:Wizard:Options []):) else if[LiveMedia and (Code == 258 or Code == 259 or Code == 9 or Code == 263)] (
+    Function.call(Setup:Wizard:ChooseAccent [(Function.call(Accounts:Store:Preference []) + 1) % 2]):
+   ) else()
+  ) else if[Page == 3] (
+   if[Code == 256 or Code == 257 or Code == 9 or Code == 263] (
+    if[Function.call(Drivers.Internal:Disk:Count []) > 0] (Focus = 1 - Focus: Error = 0: Dirty = alive:) else()
+   ) else if[Focus == 1 and (Code == 258 or Code == 259)] (Function.call(Setup:Wizard:NextDisk [Code == 259]):) else()
+  ) else if[Page == 7] (
+   if[(Code == 256 or Code == 257 or Code == 9 or Code == 263) and Function.call(Setup:Wizard:CanDownload [])] (
+    Focus = 1 - Focus: Dirty = alive:
+   ) else()
+  ) else if[Page == 4] (
+   if[Code >= 97 and Code <= 122] (Code = Code - 32:) else()
+   EraseLen = Function.call(Setup:Wizard:Edit [Buffer, EraseLen, 16, Code]): Dirty = alive: Error = 0:
+  ) else()
+ )
+
+ silent brain Click[usize ScreenX, usize ScreenY] (
+  if[ScreenX >= Function.call(Compositor:Canvas:PrimaryWidth []) or ScreenY >= Function.call(Compositor:Canvas:PrimaryHeight [])] (feed:) else()
+  if[Page == 12] (
+   usize W = Function.call(Compositor:Canvas:PrimaryWidth []): usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+   if[ScreenX >= W - 178 and ScreenX < W - 20 and ScreenY >= H - 54 and ScreenY < H - 14] (
+    Function.call(Setup:Wizard:Options []):
+   ) else (Function.call(Setup:Wizard:Go [0]):)
+   feed:
+  ) else()
+  if[Page == 0] (
+   usize W = Function.call(Compositor:Canvas:PrimaryWidth []): usize H = Function.call(Compositor:Canvas:PrimaryHeight []):
+   usize Center = W / 2: usize ButtonY = H / 2 + 65:
+   if[ScreenX >= Center - 89 and ScreenX < Center + 89 and ScreenY >= ButtonY and ScreenY < ButtonY + 37] (
+    Function.call(Setup:Wizard:Advance []):
+   ) else if[ScreenY >= H - 54 and ScreenY < H - 14] (
+    if[ScreenX >= W - 178 and ScreenX < W - 20] (
+     Function.call(Setup:Wizard:Options []):
+    ) else if[ScreenX >= W - 296 and ScreenX < W - 184] (
+     Diagnostics = not Diagnostics: Dirty = alive: BackdropDirty = alive:
+    ) else if[LiveMedia and ScreenY >= H - 49 and ScreenY < H - 20] (
+     if[ScreenX >= 136 and ScreenX < 205] (Function.call(Setup:Wizard:ChooseAccent [0]):) else if[ScreenX >= 210 and ScreenX < 279] (
+      Function.call(Setup:Wizard:ChooseAccent [1]):
+     ) else()
+    ) else()
+   ) else()
+   feed:
+  ) else()
+  if[ScreenX < Left or ScreenY < Top or ScreenX >= Left + Width or ScreenY >= Top + Height] (feed:) else()
+  usize X = ScreenX - Left: usize Y = ScreenY - Top:
+  if[Page == 13] (
+   if[Y >= 16 and Y < 44 and X >= Width - 232 and X < Width - 138] (Function.call(Setup:Wizard:Back []):) else if[
+    Y >= 16 and Y < 44 and X >= Width - 128 and X < Width - 32
+   ] (Function.call(Setup:Wizard:WifiRetry []):) else if[Function.call(WifiSettings:Networks:Click [Left,Top,Width,Height,ScreenX,ScreenY])] (
+    Dirty = alive:
+   ) else()
+   feed:
+  ) else()
+  if[(Page == 9 or Page == 10) and X >= 32 and X < 217 and Y >= 210 and Y < 244] (Function.call(Setup:Wizard:OpenWifi []): feed:) else()
+  if[Page == 3 and X >= Width - 120 and X < Width - 32 and Y >= 16 and Y < 44] (
+   Function.call(Setup:Wizard:Back []): feed:
+  ) else()
+  if[X >= Width - 240 and X < Width - 32 and Y >= Height - 60 and Y < Height - 24] (
+   Function.call(Setup:Wizard:Advance []): feed:
+  ) else()
+  if[Page == 3 and X >= 32 and X < Width - 32] (
+   if[Y >= 126 and Y < 176] (Focus = 0: Error = 0: Dirty = alive:) else if[Y >= 185 and Y < 262 and Function.call(Drivers.Internal:Disk:Count []) > 0] (
+    Focus = 1: Error = 0: Dirty = alive:
+    if[X >= Width - 112 and Y < 222 and Function.call(Drivers.Internal:Disk:Count []) > 1] (
+     Function.call(Setup:Wizard:NextDisk [X >= Width - 80]):
+    ) else()
+   ) else()
+  ) else if[Page == 7 and X >= 32 and X < Width - 32] (
+   if[Y >= 135 and Y < 187] (Focus = 0: Dirty = alive:) else if[
+    Y >= 196 and Y < 250 and Function.call(Setup:Wizard:CanDownload [])
+   ] (Focus = 1: Dirty = alive:) else()
+  ) else if[Page == 4 and X >= 32 and X < 148 and Y >= Height - 60 and Y < Height - 24] (
+   Function.call(Setup:Wizard:Back []):
+  ) else if[(Page == 5 or Page == 8 or Page == 9 or Page == 10) and X >= 32 and X < 167 and Y >= Height - 60 and Y < Height - 24] (
+   Function.call(Setup:Wizard:Back []):
+  ) else()
+ )
+
+ silent brain Stop[status BadMedia] (
+  Kernel.graphics.clear(Ground):
+  if[BadMedia] (
+   Kernel.graphics.text(32, 40, "System settings unavailable", Text, 3):
+   Kernel.graphics.text(32, 100, "The installed settings could not be verified.", Warn, 1):
+   Kernel.graphics.text(32, 128, "Boot from the ZombieOS ISO for recovery.", Muted, 1):
+   Kernel.serial.write("ZOS_ACCOUNT_RECOVERY_REQUIRED\n"):
+  ) else (
+   Kernel.graphics.text(32, 40, "Setup could not initialize", Text, 3):
+   Kernel.serial.write("ZOS_SETUP_INITIALIZATION_FAILED\n"):
+  )
+  Function.call(Compositor:Canvas:Present []):
+  Kernel.cpu.halt():
+ )
+
+ noticed brain Run[] (
+  Function.call(Compositor:Canvas:Begin []):
+  Function.call(Compositor:Canvas:Full []):
+  if[not Initialized] (
+   Function.call(Setup:Wizard:Layout []):
+   usize Raw = Function.call(Memory:Dma:Allocate [16, 8]):
+   if[Raw == 0] (Function.call(Setup:Wizard:Stop [dead]):) else()
+   Buffer = Function.call(Memory:Dma:Virtual [Raw]):
+   u32 Result = Function.call(Install:Engine:BootState []):
+   if[Result == 2] (Function.call(Setup:Wizard:Stop [alive]):) else()
+   LiveMedia = Result == 0:
+   Initialized = alive:
+  ) else()
+  Done = dead: Frames = 0:
+  Function.call(Setup:Wizard:Go [12]):
+  Function.call(Setup:Wizard:EventLoop []):
+ )
+
+ silent brain EventLoop[] (
+  Function.call(Input:Keys:Reset []):
+  LastButton = Kernel.bits.and(Function.call(Drivers.Hid:Keyboard:Buttons []), u8(1)) != 0:
+  loop (
+   Function.call(Drivers.Network:IPv4:Poll [16]):
+   Function.call(Drivers.Bluetooth:Radio:Poll []):
+   Function.call(Drivers.BtAcl:Media:Poll []):
+   if[Frames % 32 == 0] (Function.call(Drivers.Usb:Devices:Refresh []):) else()
+   Function.call(Drivers.Hid:Keyboard:Poll []):
+   if[Page == 12 and Frames % 32 == 0] (Function.call(Setup:Wizard:CheckLockInput []):) else()
+   if[Page == 13] (
+    u32 Revision = Function.call(Drivers.Station:Client:Revision []):
+    u32 Address = Function.call(Drivers.Network:IPv4:Address []):
+    if[Revision != WifiRevision or Address != WifiAddress] (WifiRevision = Revision: WifiAddress = Address: Dirty = alive:) else()
+   ) else()
+   if[Page == 0 and Diagnostics] (Function.call(Setup:Wizard:SampleUsb []):) else()
+   if[Page == 12 and Frames % 64 == 0] (
+    u32 Value = Function.call(Taskbar:Chrome:ClockValue []):
+    if[Value != LockClock] (LockClock = Value: Dirty = alive: BackdropDirty = alive:) else()
+   ) else()
+   Function.call(Input:Keys:Update []):
+   loop (
+    u32 Event = Function.call(Input:Keys:Next []):
+    if[Event == 0 or Done] (loop.end:) else()
+    Function.call(Setup:Wizard:Key [Event]):
+   )
+   status Mouse = Function.call(Drivers.Hid:Keyboard:PointerReady []):
+   status Button = Kernel.bits.and(Function.call(Drivers.Hid:Keyboard:Buttons []), u8(1)) != 0:
+   if[Mouse and Button and not LastButton and not Done] (
+    Function.call(Setup:Wizard:Click [Function.call(Drivers.Hid:Keyboard:PointerX []), Function.call(Drivers.Hid:Keyboard:PointerY [])]):
+   ) else()
+   LastButton = Button:
+   if[Done] (loop.end:) else()
+   Function.call(Setup:Wizard:Work []):
+   if[Dirty] (Function.call(Setup:Wizard:Draw []):) else()
+   if[Mouse] (
+    Function.call(Desktop:Shell:Cursor [Function.call(Drivers.Hid:Keyboard:PointerX []), Function.call(Drivers.Hid:Keyboard:PointerY [])]):
+   ) else (Function.call(Desktop:Shell:HideCursor []):)
+   Function.call(Compositor:Canvas:Present []):
+   Frames = Frames + 1: Kernel.time.sleepMs(16):
+  )
+  Function.call(Desktop:Shell:HideCursor []):
+  // An Enter or click used to sign in cannot activate an application after
+  // the desktop starts. Wait for the release, including a USB disconnect.
+  loop (
+   Function.call(Drivers.Usb:Devices:Refresh []):
+   Function.call(Drivers.Hid:Keyboard:Poll []):
+   if[not Function.call(Input:Keys:Down [0x1c]) and Kernel.bits.and(Function.call(Drivers.Hid:Keyboard:Buttons []), u8(1)) == 0] (loop.end:) else()
+   Kernel.time.sleepMs(16):
+  )
+  Function.call(Input:Keys:Reset []):
+ )
+
+ noticed brain Lock[] (
+  Function.call(Setup:Wizard:Run []):
+ )
+)

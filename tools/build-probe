@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Compile and embed the statically linked ELF64 ring-3 Z# probe.
+set -euo pipefail
+
+usage() {
+    echo 'Usage: build-probe --zsharp EXEC --cc COMMAND --headers DIR --output C_FILE [--test-chromium-component]'
+}
+fail() {
+    echo "build-probe: $*" >&2
+    exit 1
+}
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# --cc can include a tool prefix and quoted arguments. The hosted process API takes argv.
+if [[ ${1:-} == --invoke-cc ]]; then
+    source "$project/native/tool-command.sh"
+    split_command "$2"
+    component=$3
+    shift 3
+    if [[ -n $component ]]; then set -- "$@" -DZOS_TEST_CHROMIUM_COMPONENT "$component"; fi
+    exec "${TOOL_COMMAND[@]}" "$@"
+fi
+zsharp= compiler= headers= output=
+chromium_component=false
+while (($#)); do
+    case $1 in
+        --test-chromium-component) chromium_component=true; shift; continue ;;
+        -h|--help) usage; exit 0 ;;
+        --*=*) option=${1%%=*}; value=${1#*=}; shift ;;
+        --*)
+            (($# >= 2)) || fail "missing argument for $1"
+            option=$1; value=$2; shift 2 ;;
+        *) fail "unexpected argument: $1" ;;
+    esac
+    case $option in
+        --zsharp) zsharp=$value ;;
+        --cc) compiler=$value ;;
+        --headers) headers=$value ;;
+        --output) output=$value ;;
+        *) fail "unknown option: $option" ;;
+    esac
+done
+if [[ -z $zsharp || -z $compiler || -z $headers || -z $output ]]; then
+    usage >&2
+    exit 2
+fi
+[[ ! -d $output ]] || fail "output is a directory: $output"
+
+# Create the final file on the destination filesystem so a failed tool invocation
+# leaves the previous image intact and concurrent builds use disjoint scratch space.
+scratch=$(mktemp -d -- "$(dirname -- "$output")/zos-probe.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+export ZSHARP_SKIP_UPDATE_CHECK=1 ZSHARP_SKIP_DESKTOP_INTEGRATION=1 ZSHARP_SKIP_ASSOCIATION_INSTALL=1
+host=${ZOS_HOST_ZSHARP:-$zsharp}
+if [[ -z ${ZOS_HOST_ZSHARP:-} && $("$zsharp" --version) == "Z# 1."* ]]; then
+    host=${HOME}/.cache/zos-toolchain/gen2-sdk/zsharp
+fi
+component=
+if [[ $chromium_component == true ]]; then
+    component=${ZOS_TESTS_DIR:-$project/../ZombieOS-Tests}/tools/build-chromium-component
+    [[ -x $component ]] || fail 'Set ZOS_TESTS_DIR to the ZombieOS-Tests directory for this optional test.'
+    export ZOS_ROOT="$project"
+fi
+"$host" run "$project/tools/Packages/Probe.zsharp" -- "$project" "$scratch" "$zsharp" "$compiler" "$headers" "$output" "$component"

@@ -1,0 +1,185 @@
+zsharp = type.script
+
+// Compare top-level folders by the sum of the regular file lengths below them.
+// Each tick visits one directory page. The FileOS reader and writer are restored
+// before returning to the desktop event loop.
+noticed room Folders[] (
+ u32 Phase = 0:
+ u32 Disk = 0: u32 UsbRevision = 0: u32 WriteRevision = 0:
+ u32 Volume = 0: u32 BestVolume = 0:
+ status NeedRoot = alive: status MoreVolumes = dead:
+ status Partial = dead: status HaveBest = dead:
+ u64 BestBytes = 0: u64 BestKey = 0: u64 Total = 0:
+ u32 RootOffset = 0: u32 BestOffset = 0: status MoreRoots = dead:
+ u64 PageKey = 0: u32 PageOffset = 0:
+ u32 Root = 0: u32 Roots = 0: u32 Pending = 0: u32 Visited = 0:
+ usize Memory = 0: usize Names = 0: usize Queue = 0: usize Seen = 0:
+ noticed u32 State[] (feed(Phase):)
+ noticed status Found[] (feed(HaveBest):)
+ noticed u64 Bytes[] (feed(BestBytes):)
+ noticed u32 VolumeNumber[] (feed(BestVolume + 1):)
+ noticed u8 NameChar[u32 Column] (
+  if[not HaveBest or Column >= 255] (feed(0):) else()
+  feed(Kernel.memory.read8(Memory + usize(Column))):
+ )
+ noticed brain Start[u32 Id] (
+  Function.call(Storage.Explorer:Volume:ForgetScan []):
+  Disk = Id: Phase = 0: HaveBest = dead: BestBytes = 0: BestKey = 0: BestVolume = 0:
+  RootOffset = 0: BestOffset = 0: MoreRoots = dead: PageOffset = 0:
+  Root = 0: Roots = 0: Volume = 0: NeedRoot = alive: Partial = dead: Pending = 0: Visited = 0: Total = 0:
+  if[Disk == 0] (feed:) else()
+  if[Memory == 0] (
+   // Winner name, 64 top-level names and keys, 4096 pending keys, 8192 hash slots.
+   usize Page = Function.call(Memory:Dma:Allocate [256 + 64*264 + 4096*8 + 8192*8,8]):
+   if[Page == 0] (Phase = 4: feed:) else()
+   Memory = Function.call(Memory:Dma:Virtual [Page]): Names = Memory + 256:
+   Queue = Names + 16896: Seen = Queue + 32768:
+  ) else()
+  UsbRevision = Function.call(Drivers.Usb:Devices:Revision []):
+  WriteRevision = Function.call(Storage.Explorer:App:WriteRevision []):
+  Phase = 1:
+ )
+ silent status Current[] (
+  feed((Disk >= 0x80000001 or UsbRevision == Function.call(Drivers.Usb:Devices:Revision [])) and WriteRevision == Function.call(Storage.Explorer:App:WriteRevision [])):
+ )
+ silent brain Push[u64 Key] (
+  if[Key == 0 or Visited >= 4096] (Partial = alive: feed:) else()
+  // exFAT uses key 1 for every empty directory with no allocated cluster.
+  if[Key == 1 and Function.call(Storage.Explorer:Volume:Kind []) == 3] (feed:) else()
+  u32 Slot = u32(Kernel.bits.and(Kernel.bits.xor(Key,Kernel.bits.shiftRight(Key,32)),u64(8191))):
+  loop (
+   usize Cell = Seen + usize(Slot)*8:
+   u64 Prior = Kernel.memory.read64(Cell):
+   if[Prior == Key] (Partial = alive: feed:) else()
+   if[Prior == 0] (Kernel.memory.write64(Cell,Key): loop.end:) else()
+   Slot = (Slot + 1) % 8192:
+  )
+  Kernel.memory.write64(Queue + usize(Pending)*8,Key):
+  Pending = Pending + 1: Visited = Visited + 1:
+ )
+ silent brain ReadRoots[] (
+  NeedRoot = dead: MoreVolumes = Function.call(Storage.Explorer:Volume:HasPartitions []):
+  Roots = 0: Root = 0: MoreRoots = dead:
+  u32 I = 0:
+  if[RootOffset == 0] (
+   Visited = 0:
+   loop (
+    if[I == 8192] (loop.end:) else()
+    Kernel.memory.write64(Seen + usize(I)*8,0): I = I + 1:
+   )
+   I = 0:
+  ) else()
+  if[not Function.call(Storage.Explorer:Volume:ListPage [0,RootOffset])] (Partial = alive: feed:) else()
+  MoreRoots = Function.call(Storage.Explorer:Volume:HasNextPage []):
+  if[not MoreRoots and Function.call(Storage.Explorer:Volume:Truncated [])] (Partial = alive:) else()
+  loop (
+   if[I >= Function.call(Storage.Explorer:Volume:Count [])] (loop.end:) else()
+   if[Function.call(Storage.Explorer:Volume:IsDirectory [I])] (
+    if[Roots >= 64] (Partial = alive: loop.end:) else()
+    usize Record = Names + usize(Roots)*264:
+    Kernel.memory.write64(Record,Function.call(Storage.Explorer:Volume:FolderKey [I])):
+    u32 J = 0:
+    loop (
+     u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [I,J]):
+     Kernel.memory.write8(Record + 8 + usize(J),Ch):
+     if[Ch == 0 or J >= 255] (loop.end:) else()
+     J = J + 1:
+    )
+    Roots = Roots + 1:
+   ) else()
+   I = I + 1:
+  )
+ )
+ silent brain ReadDirectory[] (
+  if[not Function.call(Storage.Explorer:Volume:ListPage [PageKey,PageOffset])] (PageOffset = 0: Partial = alive: feed:) else()
+  if[Function.call(Storage.Explorer:Volume:HasNextPage [])] (PageOffset = PageOffset + 64:) else (
+   PageOffset = 0:
+   if[Function.call(Storage.Explorer:Volume:Truncated [])] (Partial = alive:) else()
+  )
+  u32 I = 0:
+  loop (
+   if[I >= Function.call(Storage.Explorer:Volume:Count [])] (loop.end:) else()
+   if[Function.call(Storage.Explorer:Volume:IsDirectory [I])] (
+    Function.call(Storage.Usage:Folders:Push [Function.call(Storage.Explorer:Volume:FolderKey [I])]):
+   ) else (
+    u64 N = Function.call(Storage.Explorer:Volume:LogicalBytes [I]):
+    if[N == 0xffffffffffffffff or N > 0xffffffffffffffff - Total] (Partial = alive:) else (Total = Total + N:)
+   )
+   I = I + 1:
+  )
+ )
+ silent brain Finish[] (
+  Phase = 2:
+  if[Partial] (Phase = 3:) else()
+ )
+ noticed status Tick[] (
+  if[Phase == 0] (feed(dead):) else()
+  if[not Function.call(Storage.Usage:Folders:Current [])] (
+   Function.call(Storage.Usage:Folders:Start [Disk]): feed(alive):
+  ) else()
+  if[Phase != 1] (feed(dead):) else()
+  if[not Function.call(Storage.Explorer:Volume:Borrow [Disk,Volume,dead])] (
+   Function.call(Storage.Explorer:Volume:ReturnBorrow [dead]):
+   if[Volume == 0 and NeedRoot and RootOffset == 0] (Phase = 4:) else (
+    if[not NeedRoot or RootOffset != 0] (Partial = alive:) else()
+    Function.call(Storage.Usage:Folders:Finish []):
+   )
+   feed(alive):
+  ) else()
+  if[NeedRoot] (
+   Function.call(Storage.Usage:Folders:ReadRoots []):
+  ) else if[Root < Roots] (
+   usize Record = Names + usize(Root)*264:
+   if[PageOffset != 0] (Function.call(Storage.Usage:Folders:ReadDirectory []):) else (
+    if[Pending == 0] (Total = 0: Function.call(Storage.Usage:Folders:Push [Kernel.memory.read64(Record)]):) else()
+    if[Pending != 0] (
+     Pending = Pending - 1:
+     PageKey = Kernel.memory.read64(Queue + usize(Pending)*8):
+     Function.call(Storage.Usage:Folders:ReadDirectory []):
+    ) else()
+   )
+   if[Pending == 0 and PageOffset == 0] (
+    if[not HaveBest or Total > BestBytes] (
+     HaveBest = alive: BestBytes = Total: BestKey = Kernel.memory.read64(Record): BestVolume = Volume: BestOffset = RootOffset:
+     usize I = 0:
+     loop (
+      if[I >= 256] (loop.end:) else()
+      Kernel.memory.write64(Memory + I,Kernel.memory.read64(Record + 8 + I)): I = I + 8:
+     )
+    ) else()
+    Root = Root + 1:
+   ) else()
+  ) else()
+  Function.call(Storage.Explorer:Volume:ReturnBorrow [dead]):
+  if[Root >= Roots] (
+   if[MoreRoots] (RootOffset = RootOffset + 64: NeedRoot = alive:) else if[MoreVolumes] (Volume = Volume + 1: RootOffset = 0: NeedRoot = alive:) else (Function.call(Storage.Usage:Folders:Finish []):)
+  ) else()
+  feed(Phase != 1):
+ )
+ silent status Match[u32 Index] (
+  if[not Function.call(Storage.Explorer:Volume:IsDirectory [Index]) or Function.call(Storage.Explorer:Volume:FolderKey [Index]) != BestKey] (feed(dead):) else()
+  u32 J = 0:
+  loop (
+   u8 Ch = Function.call(Storage.Explorer:Volume:NameChar [Index,J]):
+   if[Ch != Function.call(Storage.Usage:Folders:NameChar [J])] (feed(dead):) else()
+   if[Ch == 0] (feed(alive):) else()
+   J = J + 1:
+  )
+  feed(dead):
+ )
+ noticed status Open[] (
+  if[not HaveBest or (Phase != 2 and Phase != 3) or not Function.call(Storage.Usage:Folders:Current [])] (feed(dead):) else()
+  status Ok = dead:
+  if[Function.call(Storage.Explorer:Volume:Borrow [Disk,BestVolume,alive]) and Function.call(Storage.Explorer:Volume:ListPage [0,BestOffset])] (
+   u32 I = 0:
+   loop (
+    if[I >= Function.call(Storage.Explorer:Volume:Count [])] (loop.end:) else()
+    if[Function.call(Storage.Usage:Folders:Match [I])] (Ok = Function.call(Storage.Explorer:Volume:EnterFolder [I]): loop.end:) else()
+    I = I + 1:
+   )
+  ) else()
+  Function.call(Storage.Explorer:Volume:ReturnBorrow [Ok]):
+  if[not Ok] (Function.call(Storage.Usage:Folders:Start [Disk]):) else()
+  feed(Ok):
+ )
+)

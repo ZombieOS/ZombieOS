@@ -1,0 +1,32 @@
+zsharp = type.script
+
+// The boot catalogue contains the title, kind and PID-based removal key for
+// every bundled package. Installed data comes from separate, removable files.
+noticed room Files[] (
+ silent usize Bundled[u32 Index, u32 Field] import[zos_bundled_package]:
+ noticed usize BundledAddress[u32 Index] (feed(Function.call(Apps.Catalog:Files:Bundled [Index, 0])):)
+ noticed u32 BundledSize[u32 Index] (feed(u32(Function.call(Apps.Catalog:Files:Bundled [Index, 1]))):)
+
+ silent usize Entry[u32 Index, u32 Field] import[zos_catalog_entry]:
+
+ silent usize Verify[u32 Index, usize Bytes] import[zos_catalog_verify]:
+
+ noticed u32 Count[] (feed(u32(Function.call(Apps.Catalog:Files:Entry [0, 5]))):)
+ noticed u32 Size[u32 Index] (feed(u32(Function.call(Apps.Catalog:Files:Entry [Index, 1]))):)
+ noticed u8 Category[u32 Index] (feed(u8(Function.call(Apps.Catalog:Files:Entry [Index, 6]))):)
+ noticed u8 Kind[u32 Index] (feed(u8(Function.call(Apps.Catalog:Files:Entry [Index, 2]))):)
+ noticed usize Name[u32 Index] (feed(Function.call(Apps.Catalog:Files:Entry [Index, 3])):)
+ noticed usize Key[u32 Index] (feed(Function.call(Apps.Catalog:Files:Entry [Index, 4])):)
+
+ noticed usize Address[u32 Index] (
+  if[Index >= Function.call(Apps.Catalog:Files:Count [])] (feed(0):) else()
+  if[Function.call(Preloads:Store:IsRemoved [Function.call(Apps.Catalog:Files:Key [Index])])] (feed(0):) else()
+  usize Bytes = 0:
+  if[Function.call(InstalledApps:Disk:Ready [])] (
+   Bytes = Function.call(InstalledApps:Disk:Load [Index, Function.call(Apps.Catalog:Files:Size [Index])]):
+  ) else (
+   Bytes = Function.call(Apps.Catalog:Files:Entry [Index, 0]):
+  )
+  feed(Function.call(Apps.Catalog:Files:Verify [Index, Bytes])):
+ )
+)

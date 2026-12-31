@@ -1,0 +1,32 @@
+zsharp = type.script
+
+// A scan result identifies one BSS. Keep the result index stable until a new
+// scan so a selection always names the radio and security mode the user saw.
+noticed room Client[] (
+ silent u32 Bridge[u32 Op, usize Buffer, u32 Index, u32 Value] import[zos_wlan_station]:
+ noticed u32 Stage[] (feed(Function.call(Drivers.Station:Client:Bridge [0,0,0,0])):)
+ noticed u32 Reason[] (feed(Function.call(Drivers.Station:Client:Bridge [1,0,0,0])):)
+ noticed u32 Revision[] (feed(Function.call(Drivers.Station:Client:Bridge [2,0,0,0])):)
+ noticed u32 Count[] (feed(Function.call(Drivers.Station:Client:Bridge [3,0,0,0])):)
+ noticed status CanJoin[] (feed(Function.call(Drivers.Station:Client:Bridge [17,0,0,0]) != 0):)
+ noticed u8 NameChar[u32 Index, u32 Offset] (feed(u8(Function.call(Drivers.Station:Client:Bridge [4,0,Index,Offset]))):)
+ noticed u32 Security[u32 Index] (feed(Function.call(Drivers.Station:Client:Bridge [5,0,Index,0])):)
+ noticed u32 Signal[u32 Index] (feed(Function.call(Drivers.Station:Client:Bridge [6,0,Index,0])):)
+ noticed status Scan[] (
+  if[not Function.call(Drivers.UsbNet:Tether:Wireless [])] (
+   status Usb = dead:
+   if[Function.call(Drivers.UsbWifi:Adapter:Present [])] (Usb = Function.call(Drivers.UsbWifi:Adapter:Start []):) else()
+   if[not Usb] (Function.call(Drivers.Wireless:Radio:Start []):) else()
+  ) else()
+  feed(Function.call(Drivers.Station:Client:Bridge [7,0,0,0]) != 0):
+ )
+ noticed status FinishScan[u32 Index] (feed(Function.call(Drivers.Station:Client:Bridge [16,0,Index,0]) != 0):)
+ noticed status Connect[u32 Index, usize Password, u32 Length] (feed(Function.call(Drivers.Station:Client:Bridge [8,Password,Index,Length]) != 0):)
+ noticed brain Disconnect[] (u32 Ignored = Function.call(Drivers.Station:Client:Bridge [9,0,0,0]):)
+ noticed u32 Selected[] (feed(Function.call(Drivers.Station:Client:Bridge [10,0,0,0])):)
+ noticed brain Poll[] (u32 Ignored = Function.call(Drivers.Station:Client:Bridge [11,0,0,0]):)
+ noticed u32 MacByte[u32 Index] (feed(Function.call(Drivers.Station:Client:Bridge [12,0,Index,0])):)
+ noticed u32 Send[usize Frame,u32 Length] (feed(Function.call(Drivers.Station:Client:Bridge [13,Frame,0,Length])):)
+ noticed u32 Receive[usize Frame,u32 Length] (feed(Function.call(Drivers.Station:Client:Bridge [14,Frame,0,Length])):)
+ noticed u32 LinkGeneration[] (feed(Function.call(Drivers.Station:Client:Bridge [15,0,0,0])):)
+)

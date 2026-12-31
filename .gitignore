@@ -1,0 +1,36 @@
+build/
+__pycache__/
+*.py[cod]
+*.iso.build/
+/Dependency/
+Build-local.ps1
+Build-local.sh
+ZombieOS.iso.build
+PreinstalledStuff/BrowserOS.zapp
+
+# Generated code and temporary build outputs.
+/Packages/*/Packages/
+/Packages/*/Bytecode/
+.zsharp/
+.ztemp/
+.zsharp-bytecode/
+*.iso.build.lock
+*.zpackage.build/
+*.o.sources/
+.zos-release-*/
+.zsharp-kernel-build.json
+kernel.c
+kernel_runtime.c
+zombieos-kernel.c
+user_image.c
+optional_release.c
+preload.bin
+preload.json
+preload.index
+*.elf
+*.o
+*.zbc.bin
+/native/.phy-*/
+*.iso
+# Retain the existing top-level image used by this checkout's build wrappers.
+!/ZombieOS.iso

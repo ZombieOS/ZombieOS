@@ -1,0 +1,171 @@
+zsharp = type.script
+
+// All media operations flow through the internal block driver. The native
+// boundary provides the immutable Limine module, its identity, and GPT bytes.
+noticed room Engine[] (
+ usize Buffer = 0:
+ usize Check = 0:
+ usize V = 0:
+ usize CV = 0:
+ status Busy = dead:
+ silent u64 Native[u32 Op, u64 Arg, usize P, usize Q] import[zos_install_native]:
+ noticed u32 RecordChecksum[usize Pointer, u32 Bytes] (
+  feed(u32(Function.call(Install:Engine:Native [10,u64(Bytes),Pointer,0]))):
+ )
+ silent status Memory[] (
+  if[Buffer == 0] (Buffer = Function.call(Memory:Dma:Allocate [65536,65536]):) else()
+  if[Check == 0] (Check = Function.call(Memory:Dma:Allocate [65536,65536]):) else()
+  if[Buffer == 0 or Check == 0] (feed(dead):) else()
+  V = Function.call(Memory:Dma:Virtual [Buffer]):
+  CV = Function.call(Memory:Dma:Virtual [Check]):
+  feed(V != 0 and CV != 0):
+ )
+ silent status Match[u32 Disk, u64 Limit, u64 Header, u64 Table, usize Probe] (
+  if[not Function.call(Drivers.Internal:Disk:Read [Disk, Header, Probe + 16384])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:ReadMany [Disk, Table, Probe, 32])] (feed(dead):) else()
+  usize Entries = Function.call(Memory:Dma:Virtual [Probe]):
+  feed(Function.call(Install:Engine:Native [7,Limit,Entries + 16384,Entries]) != 0):
+ )
+ // 0 live setup, 1 installed system settings, 2 damaged or ambiguous install.
+ noticed u32 BootState[] (
+  u64 Mode = Function.call(Install:Engine:Native [0,0,0,0]):
+  if[Mode == 1] (
+   Function.call(Preloads:Store:BeginLive []):
+   feed(0):
+  ) else()
+  if[Mode != 2] (feed(2):) else()
+  // Installed boots only read one GPT table and its header at a time.
+  // The pair of 64 KiB write/verify buffers belongs to the live installer.
+  usize Probe = Function.call(Memory:Dma:Allocate [16896,4096]):
+  if[Probe == 0] (feed(2):) else()
+  u32 Choice = 0:
+  u32 Matches = 0:
+  u32 N = Function.call(Drivers.Internal:Disk:Count []):
+  u32 Disk = 0:
+  loop (
+   if[Disk >= N] (loop.end:) else()
+   u64 Limit = Function.call(Drivers.Internal:Disk:Capacity [Disk]):
+   if[Limit >= 81920] (
+    status Found = Function.call(Install:Engine:Match [Disk,Limit,1,2,Probe]):
+    if[not Found] (Found = Function.call(Install:Engine:Match [Disk,Limit,Limit-1,Limit-33,Probe]):) else()
+    if[Found] (Choice = Disk: Matches = Matches + 1:) else()
+   ) else()
+   Disk = Disk + 1:
+  )
+  if[Matches == 1] (
+   if[Function.call(Accounts:Store:Load [Choice,75776])] (
+    Function.call(Preloads:Store:Load [Choice,75776]):
+    Kernel.serial.write("ZOS_INSTALLED_BOOT\n"):
+    feed(1):
+   ) else()
+  ) else()
+  Kernel.serial.write("ZOS_INSTALL_RECOVERY\n"):
+  feed(2):
+ )
+ noticed status Available[u32 Disk] (
+  if[Busy or Function.call(Install:Engine:Native [0,0,0,0]) != 1] (feed(dead):) else()
+  if[Disk >= Function.call(Drivers.Internal:Disk:Count []) or not Function.call(Drivers.Internal:Disk:Writable [Disk])] (feed(dead):) else()
+  u64 Limit = Function.call(Drivers.Internal:Disk:Capacity [Disk]):
+  if[Limit < 81920 or not Function.call(Install:Engine:Memory [])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:ReadMany [Disk,0,Buffer,65])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Read [Disk,Limit-1,Check])] (feed(dead):) else()
+  feed(Function.call(Install:Engine:Native [1,Limit,V,CV]) != 0):
+ )
+ silent status WriteChecked[u32 Disk,u64 Lba,u32 Len] (
+  if[not Function.call(Drivers.Internal:Disk:WriteMany [Disk,Lba,Buffer,Len])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:ReadMany [Disk,Lba,Check,Len])] (feed(dead):) else()
+  feed(Function.call(Install:Engine:Native [8,u64(Len)*512,V,CV]) != 0):
+ )
+ silent status Meta[u32 Disk,u64 Lba,u32 Count,u32 Part] (
+  if[Function.call(Install:Engine:Native [6,u64(Part),V,0]) == 0] (feed(dead):) else()
+  feed(Function.call(Install:Engine:WriteChecked [Disk,Lba,Count])):
+ )
+ silent status Run[u32 Disk] (
+  u64 Limit = Function.call(Drivers.Internal:Disk:Capacity [Disk]):
+  u64 Runs = Function.call(Install:Engine:Native [2,Limit,usize(Function.call(Drivers.Internal:Disk:Address [Disk])),0]):
+  if[Runs == 0] (feed(dead):) else()
+  u64 Blank = Function.call(Install:Engine:Native [9,65536,V,0]):
+  if[Blank == 0] (feed(dead):) else()
+  Kernel.serial.write("ZOS_INSTALL_ERASE\n"):
+  // Remove both legacy GPT/MBR entry points first. An interrupted erase
+  // must not advertise a stale intact partition map from the other end.
+  if[not Function.call(Install:Engine:WriteChecked [Disk,0,34])] (feed(dead):) else()
+  if[not Function.call(Install:Engine:WriteChecked [Disk,Limit-33,33])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  u64 Lba = 0:
+  u64 Step = Limit / 100:
+  if[Limit % 100 != 0] (Step = Step + 1:) else()
+  u64 Report = 0:
+  loop (
+   if[Lba >= Limit] (loop.end:) else()
+   u32 Len = 128:
+   if[Limit - Lba < 128] (Len = u32(Limit - Lba):) else()
+   if[not Function.call(Install:Engine:WriteChecked [Disk,Lba,Len])] (feed(dead):) else()
+   Lba = Lba + u64(Len):
+   if[Lba / Step >= Report] (
+    Function.call(Setup:Wizard:Progress [u32(Lba/Step)]):
+    Report = Lba / Step + 1:
+   ) else()
+  )
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  Kernel.serial.write("ZOS_INSTALL_COPY\n"):
+  u64 I = 0:
+  loop (
+   if[I >= Runs] (loop.end:) else()
+   u64 At = Function.call(Install:Engine:Native [3,I,0,0]):
+   u32 Count = u32(Function.call(Install:Engine:Native [4,I,0,0])):
+   if[At < 2048 or Count == 0 or Count > 128 or At + u64(Count) > 75776] (feed(dead):) else()
+   if[Function.call(Install:Engine:Native [5,I,V,0]) == 0] (feed(dead):) else()
+   if[not Function.call(Install:Engine:WriteChecked [Disk,At,Count])] (feed(dead):) else()
+   I = I + 1:
+  )
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  // Stage and check both partition arrays. They are inert without a header.
+  if[not Function.call(Install:Engine:Meta [Disk,2,32,2])] (feed(dead):) else()
+  if[not Function.call(Install:Engine:Meta [Disk,Limit-33,32,2])] (feed(dead):) else()
+  if[not Function.call(Accounts:Store:Provision [Disk,75776])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  // Activation is last, after the payload and settings slots are durable.
+  if[not Function.call(Install:Engine:Meta [Disk,Limit-1,1,3])] (feed(dead):) else()
+  if[not Function.call(Install:Engine:Meta [Disk,1,1,1])] (feed(dead):) else()
+  if[not Function.call(Install:Engine:Meta [Disk,0,1,0])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  if[not Function.call(Accounts:Store:Load [Disk,75776])] (feed(dead):) else()
+  feed(alive):
+ )
+ noticed u64 Identity[u32 Disk] (
+  u64 H = u64(Function.call(Drivers.Internal:Disk:Kind [Disk])):
+  u32 I = 0:
+  loop (
+   if[I >= 40] (loop.end:) else()
+   H = H * 1099511628211 + u64(Function.call(Drivers.Internal:Disk:ModelByte [Disk, I])):
+   if[I < 20] (H = H * 1099511628211 + u64(Function.call(Drivers.Internal:Disk:SerialByte [Disk, I])):) else()
+   I = I + 1:
+  )
+  feed(H + u64(Function.call(Drivers.Internal:Disk:NamespaceId [Disk]))):
+ )
+
+ noticed status CheckInternet[] (
+  feed(Function.call(Install:Engine:Native [11,0,0,0]) == 1):
+ )
+
+ // 0 target changed, 1 installed, 2 offline, 3 write failure.
+ noticed u32 Install[u32 Disk, u32 Address, u64 Sectors, u64 Device] (
+  if[not Function.call(Install:Engine:CheckInternet [])] (feed(2):) else()
+  // Re-read the device identity after the potentially slow TLS probe.
+  if[not Function.call(Install:Engine:Available [Disk]) or
+     Address != Function.call(Drivers.Internal:Disk:Address [Disk]) or
+     Sectors != Function.call(Drivers.Internal:Disk:Capacity [Disk]) or
+     Device != Function.call(Install:Engine:Identity [Disk])] (feed(0):) else()
+  Busy = alive:
+  Function.call(Setup:Wizard:BeginWrite []):
+  status Ok = Function.call(Install:Engine:Run [Disk]):
+  Busy = dead:
+  if[Ok] (
+   Kernel.serial.write("ZOS_INSTALL_DONE\n"):
+   feed(1):
+  ) else()
+  Kernel.serial.write("ZOS_INSTALL_FAILED\n"):
+  feed(3):
+ )
+)

@@ -1,0 +1,133 @@
+zsharp = type.script
+
+// FileOS addresses a USB port or a discovered internal disk. A mount keeps
+// this identity so switching media invalidates outstanding block operations.
+noticed room Media[] (
+ u32 Internal = 0:
+ noticed u32 StorageCount[] (feed(Function.call(Drivers.Usb:Devices:StorageCount []) + Function.call(Drivers.Internal:Disk:Count [])):)
+ noticed brain Resolve[] (
+  if[Internal > Function.call(Drivers.Internal:Disk:Count [])] (Internal = 0:) else()
+  if[Internal == 0 and Function.call(Drivers.Usb:Devices:SelectedPort []) == 0 and Function.call(Drivers.Internal:Disk:Count []) > 0] (Internal = 1:) else()
+ )
+ noticed u32 InternalIndex[] (feed(Internal):)
+ noticed u32 SelectedPort[] (
+  if[Internal != 0] (feed(0x80000000 + Internal):) else()
+  feed(Function.call(Drivers.Usb:Devices:SelectedPort [])):
+ )
+ noticed u32 Revision[] (
+  if[Internal != 0] (feed(Internal):) else()
+  feed(Function.call(Drivers.Usb:Devices:Revision [])):
+ )
+ noticed u32 IdAt[u32 Index] (
+  u32 UsbCount = Function.call(Drivers.Usb:Devices:StorageCount []):
+  if[Index < UsbCount] (feed(Function.call(Drivers.Usb:Devices:DiskAt [Index])):) else()
+  Index = Index - UsbCount:
+  if[Index < Function.call(Drivers.Internal:Disk:Count [])] (feed(0x80000001 + Index):) else()
+  feed(0):
+ )
+ noticed status SelectId[u32 Id] (
+  if[Id >= 0x80000001] (
+   u32 N = Id - 0x80000000:
+   if[N > Function.call(Drivers.Internal:Disk:Count [])] (feed(dead):) else()
+   Internal = N: feed(alive):
+  ) else()
+  if[Id != 0 and Function.call(Drivers.Usb:Devices:SelectPort [Id])] (Internal = 0: feed(alive):) else()
+  feed(dead):
+ )
+ noticed u64 CapacityOf[u32 Id] (
+  if[Id >= 0x80000001] (feed(Function.call(Drivers.Internal:Disk:Capacity [Id - 0x80000001])):) else()
+  feed(u64(Function.call(Drivers.Usb:Devices:DiskSectors [Id]))):
+ )
+ noticed u8 NameByte[u32 Id,u32 Column] (
+  if[Id >= 0x80000001] (feed(Function.call(Drivers.Internal:Disk:ModelByte [Id - 0x80000001,Column])):) else()
+  feed(Function.call(Drivers.Usb:Devices:DiskNameByte [Id,Column])):
+ )
+ noticed brain RestoreSelection[u32 PriorInternal,u32 PriorUsb] (
+  Function.call(Drivers.Usb:Devices:SelectPort [PriorUsb]):
+  Internal = PriorInternal:
+ )
+ noticed status NextDisk[] (
+  u32 N = Function.call(Drivers.Internal:Disk:Count []):
+  if[Function.call(Storage.Block:Media:StorageCount []) < 2] (feed(dead):) else()
+  if[Internal != 0] (
+   if[Internal < N] (Internal = Internal + 1:) else if[Function.call(Drivers.Usb:Devices:StorageCount []) > 0] (Internal = 0:) else (Internal = 1:)
+  ) else (
+   u32 Old = Function.call(Drivers.Usb:Devices:SelectedPort []):
+   status Advanced = Function.call(Drivers.Usb:Devices:NextDisk []):
+   if[N > 0 and (not Advanced or Function.call(Drivers.Usb:Devices:SelectedPort []) <= Old)] (Internal = 1:) else()
+  )
+  feed(alive):
+ )
+ noticed u32 SectorCount[] (
+  if[Internal == 0] (feed(Function.call(Drivers.Usb:Devices:SectorCount [])):) else()
+  u64 N = Function.call(Drivers.Internal:Disk:Capacity [Internal - 1]):
+  if[N > 0xffffffff] (feed(0xffffffff):) else()
+  feed(u32(N)):
+ )
+ noticed status ReadSector[u32 Lba,usize Physical] (
+  if[Internal == 0] (feed(Function.call(Drivers.Usb:Devices:ReadSector [Lba,Physical])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Read [Internal - 1,u64(Lba),Physical])):
+ )
+ noticed status Writable[] (
+  if[Internal == 0] (feed(Function.call(Drivers.Usb:Devices:Writable [])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Writable [Internal - 1])):
+ )
+ noticed status WriteSector[u32 Lba,usize Physical] (
+  if[Internal == 0] (feed(Function.call(Drivers.Usb:Devices:WriteSector [Lba,Physical])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Write [Internal - 1,u64(Lba),Physical])):
+ )
+ noticed status FlushDisk[] (
+  if[Internal == 0] (feed(Function.call(Drivers.Usb:Devices:FlushDisk [])):) else()
+  feed(Function.call(Drivers.Internal:Disk:Flush [Internal - 1])):
+ )
+)
+
+noticed room Io[] (
+ usize Bounce = 0:
+ usize Buffer = 0:
+ u32 Port = 0:
+ u32 Revision = 0:
+ u32 Base = 0:
+ u32 Length = 0:
+ status AllowWrites = dead:
+ noticed brain Select[u32 Start, u32 Sectors, status Write] (
+  Port = Function.call(Storage.Block:Media:SelectedPort []):
+  Revision = Function.call(Storage.Block:Media:Revision []):
+  Base = Start: Length = Sectors: AllowWrites = Write:
+  if[Bounce == 0] (
+   Bounce = Function.call(Memory:Dma:Allocate [512,512]):
+   if[Bounce != 0] (Buffer = Function.call(Memory:Dma:Virtual [Bounce]):) else()
+  ) else()
+ )
+ noticed status Current[] (
+  feed(Length != 0 and Buffer != 0 and Port != 0 and
+       Port == Function.call(Storage.Block:Media:SelectedPort []) and
+       Revision == Function.call(Storage.Block:Media:Revision [])):
+ )
+ noticed status Writable[] (
+  feed(AllowWrites and Function.call(Storage.Block:Io:Current []) and Function.call(Storage.Block:Media:Writable [])):
+ )
+ noticed status Transfer[u32 Op, u32 Lba, buffer Ptr] export[zos_storage_io] (
+  if[not Function.call(Storage.Block:Io:Current [])] (feed(dead):) else()
+  if[Op == 2] (
+   if[not AllowWrites] (feed(dead):) else()
+   feed(Function.call(Storage.Block:Media:FlushDisk [])):
+  ) else()
+  if[Ptr == 0 or Lba < Base or Lba - Base >= Length] (feed(dead):) else()
+  usize I = 0:
+  if[Op == 0] (
+   if[not Function.call(Storage.Block:Media:ReadSector [Lba,Bounce])] (feed(dead):) else()
+   loop (
+    if[I >= 512] (feed(alive):) else()
+    Kernel.memory.write64(Ptr+I, Kernel.memory.read64(Buffer+I)): I = I + 8:
+   )
+  ) else if[Op == 1 and AllowWrites] (
+   loop (
+    if[I >= 512] (loop.end:) else()
+    Kernel.memory.write64(Buffer+I, Kernel.memory.read64(Ptr+I)): I = I + 8:
+   )
+   feed(Function.call(Storage.Block:Media:WriteSector [Lba,Bounce])):
+  ) else()
+  feed(dead):
+ )
+)

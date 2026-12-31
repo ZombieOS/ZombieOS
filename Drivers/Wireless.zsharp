@@ -1,0 +1,73 @@
+zsharp = type.script
+
+// Stages are observed separately from station association and DHCP.
+noticed room Radio[] (
+ u32 ConfigAddress = 0:
+ u32 Initialization = 0:
+ u32 Cut8851be = 0: // 0 unavailable, otherwise SYS_CFG1 silicon cut + 1
+ u32 Config8851be = 0:
+ u32 BoardStage8851be = 0:
+ usize Arena8851be = 0:
+ status Fallback8851be = dead:
+ noticed status Using8851be[] (feed(Config8851be != 0 and (ConfigAddress == 0 or Fallback8851be)):)
+ silent u32 Read8851beCut[u32 Config] import[zos_rtl8851be_cut]:
+ noticed brain Identify8851be[u32 Config] (
+  if[ConfigAddress == 0 and Initialization == 0] (Initialization = 1:) else()
+  if[Config8851be != Config] (Config8851be = Config: BoardStage8851be = 1:) else()
+  Cut8851be = Function.call(Drivers.Wireless:Radio:Read8851beCut [Config]):
+  Kernel.serial.write("ZOS_RTL8851BE_DETECTED "):
+  if[Cut8851be != 0] (
+   Kernel.serial.write("silicon_cut="): Kernel.serial.number(Cut8851be - 1):
+  ) else (Kernel.serial.write("PCI only"):)
+  Kernel.serial.write("\n"):
+ )
+ noticed u32 Silicon8851be[] (feed(Cut8851be):)
+ silent u32 Probe8851be[u32 Config, usize Physical, usize Virtual] import[zos_rtl8851be_probe]:
+ noticed u32 Board8851be[u32 Field] import[zos_rtl8851be_field]:
+ noticed u32 Stage8851be[] (feed(BoardStage8851be):)
+ noticed u32 Start8851be[] (
+  if[Config8851be == 0] (feed(0):) else()
+  if[BoardStage8851be == 7 and Function.call(Drivers.Wireless:Radio:Board8851be [12]) == 11] (feed(BoardStage8851be):) else()
+  if[Arena8851be == 0] (
+   u32 Bytes = Function.call(Drivers.Wireless:Radio:Board8851be [14]):
+   Arena8851be = Function.call(Memory:Dma:Allocate [usize(Bytes),4096]):
+  ) else()
+  usize Virtual = Function.call(Memory:Dma:Virtual [Arena8851be]):
+  BoardStage8851be = Function.call(Drivers.Wireless:Radio:Probe8851be [Config8851be,Arena8851be,Virtual]):
+  if[BoardStage8851be == 7] (Cut8851be = Function.call(Drivers.Wireless:Radio:Board8851be [9]):) else()
+  Kernel.serial.write("ZOS_RTL8851BE_BOARD_STAGE "):
+  Kernel.serial.number(BoardStage8851be):
+  Kernel.serial.write(" step="): Kernel.serial.number(Function.call(Drivers.Wireless:Radio:Board8851be [12])):
+  Kernel.serial.write(" detail="): Kernel.serial.number(Function.call(Drivers.Wireless:Radio:Board8851be [13])):
+  Kernel.serial.write("\n"):
+  feed(BoardStage8851be):
+ )
+ silent u32 ProbeBoard[u32 Config, usize Physical, usize Virtual] import[zos_rtl8821ce_probe]:
+ noticed brain Observe[u32 Config] (
+  if[ConfigAddress == 0] (ConfigAddress = Config: Initialization = 1:) else()
+ )
+ // PCI discovery runs before the USB host is ready. Power up the radio
+ // only when a user requests the first scan from Devices or the installer.
+ silent brain StartAx[] (
+  u32 Board = Function.call(Drivers.Wireless:Radio:Start8851be []):
+  if[Board == 7 and Function.call(Drivers.Wireless:Radio:Board8851be [12]) == 11] (Initialization = 7:) else (Initialization = 3:)
+ )
+ noticed brain Start[] (
+  if[Function.call(Drivers.Wireless:Radio:Using8851be [])] (Function.call(Drivers.Wireless:Radio:StartAx []): feed:) else()
+  if[Initialization != 1] (feed:) else()
+  Initialization = 3:
+  // The physical and virtual views describe one pinned, below-4-GiB PCI pool.
+  usize Physical = Function.call(Memory:Dma:Allocate [262144,4096]):
+  if[Physical == 0] (feed:) else()
+  usize Virtual = Function.call(Memory:Dma:Virtual [Physical]):
+  if[Virtual == 0] (feed:) else()
+  u32 Result = Function.call(Drivers.Wireless:Radio:ProbeBoard [ConfigAddress,Physical,Virtual]):
+  if[Result >= 2] (Initialization = Result:) else()
+  Kernel.serial.write("ZOS_RTL8821CE_STAGE "):
+  Kernel.serial.number(Initialization):
+  Kernel.serial.write("\n"):
+  if[Initialization != 7 and Config8851be != 0] (Fallback8851be = alive: Function.call(Drivers.Wireless:Radio:StartAx []):) else()
+ )
+ noticed u32 InitializationError[] import[rtl8821ce_pcie_error]:
+ noticed u32 Stage[] (feed(Initialization):)
+)

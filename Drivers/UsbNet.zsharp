@@ -1,0 +1,338 @@
+zsharp = type.script
+
+// USB CDC Ethernet, NCM (16-bit NTBs), and BCM4320 Wireless RNDIS. The management interface's CDC Union identifies
+// its own data interface, including on a multifunction phone.
+noticed room Tether[] (
+ u32 Owner = 0: u32 Generation = 0:
+ status Online = dead:
+ u64 Mac = 0:
+ u32 InDci = 0: u32 OutDci = 0: u32 OutPacket = 0:
+ usize InRing = 0: usize OutRing = 0: usize Pool = 0:
+ usize Pending = 0: u32 Received = 0:
+ usize TxTable = 0: u32 TxNext = 0: u32 RootPort = 0:
+ u32 Kind = 0: u32 DataIf = 0: u32 ControlIf = 0: u32 MacString = 0:
+ u32 NcmFlags = 0:
+ u32 Alt = 0: u32 InPacket = 0: u32 InBurst = 0: u32 OutBurst = 0:
+ u32 ReceiveSize = 2048: u32 OutLimit = 0: u32 OutDivisor = 0: u32 OutRemainder = 0: u32 OutAlignment = 0:
+ u32 NextPair = 0: u32 PairEnd = 0: u32 NdpNext = 0: u32 NdpBase = 0: u32 NdpCount = 0: u32 Seq = 0:
+ usize Ep0 = 0: status RadioClaimed = dead:
+ silent u32 RndisDriver[u32 Op,usize Data,u32 Size] import[zos_rndis_wireless]:
+ silent status Broadcom[u32 Id] (
+  // Buffalo, US Robotics, Belkin, Linksys, ASUS, Eminent and BT
+  // BCM4320a/b products with resident Wireless RNDIS firmware.
+  feed(Id == 0x041100bc or Id == 0x0baf011b or Id == 0x050d011b or Id == 0x1799011b or
+       Id == 0x13b10014 or Id == 0x13b10026 or Id == 0x0b051717 or Id == 0x0a5cd11b or
+       Id == 0x16900715 or Id == 0x13b1000e or Id == 0x0baf0111 or Id == 0x0411004b):
+ )
+
+ silent u32 Le16[usize P] (feed(u32(Kernel.memory.read8(P)) + u32(Kernel.memory.read8(P + 1)) * 256):)
+ silent u32 Le32[usize P] (feed(Function.call(Drivers.UsbNet:Tether:Le16 [P]) + Function.call(Drivers.UsbNet:Tether:Le16 [P + 2]) * 65536):)
+
+ silent status Parse[usize Buf, u32 Size, u32 Speed, status Broad] (
+  if[Size < 9 or Size > 4096 or Kernel.memory.read8(Buf) != 9 or Kernel.memory.read8(Buf + 1) != 2 or Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2]) != Size] (feed(dead):) else()
+  Kind = 0: DataIf = 256: MacString = 0: NcmFlags = 0:
+  status Control = dead: u32 Offset = 9:
+  loop (
+   if[Offset == Size] (loop.end:) else()
+   if[Size - Offset < 2] (feed(dead):) else()
+   usize P = Buf + usize(Offset): u32 N = Kernel.memory.read8(P): u8 T = Kernel.memory.read8(P + 1):
+   if[N < 2 or N > Size - Offset] (feed(dead):) else()
+   if[T == 4] (
+    if[N < 9] (feed(dead):) else()
+    Control = dead:
+    u8 Sub = Kernel.memory.read8(P + 6):
+    if[Kind == 0 and Kernel.memory.read8(P + 5) == 2 and Kernel.memory.read8(P + 3) == 0 and Kernel.memory.read8(P + 7) == 0 and (Sub == 6 or Sub == 13)] (
+     Kind = u32(Sub): ControlIf = u32(Kernel.memory.read8(P + 2)): Control = alive:
+    ) else if[Kind == 0 and Broad and Kernel.memory.read8(P + 5) == 2 and Sub == 2 and Kernel.memory.read8(P + 3) == 0 and Kernel.memory.read8(P + 7) == 255] (
+     Kind = 255: ControlIf = u32(Kernel.memory.read8(P + 2)): Control = alive:
+    ) else()
+   ) else if[T == 0x24 and Control] (
+    if[N < 3] (feed(dead):) else()
+    u8 Tag = Kernel.memory.read8(P + 2):
+    if[Tag == 6 and N == 5] (
+     if[Kernel.memory.read8(P + 3) == ControlIf] (DataIf = u32(Kernel.memory.read8(P + 4)):) else()
+    ) else if[Tag == 15 and N >= 13] (
+     if[Function.call(Drivers.UsbNet:Tether:Le16 [P + 8]) >= 1514] (MacString = u32(Kernel.memory.read8(P + 3)):) else()
+    ) else()
+    if[Tag == 26 and N >= 6] (NcmFlags = u32(Kernel.memory.read8(P + 5)):) else()
+   ) else()
+   Offset = Offset + N:
+  )
+  if[Kind == 255 and DataIf == 256 and Kernel.memory.read8(Buf + 4) == 2 and ControlIf == 0] (DataIf = 1:) else()
+  if[Kind == 0 or DataIf == 256 or DataIf == ControlIf or (Kind != 255 and MacString == 0)] (feed(dead):) else()
+  Offset = 9: status Data = dead: InDci = 0: OutDci = 0: InBurst = 0: OutBurst = 0:
+  u32 Last = 0:
+  loop (
+   if[Offset == Size] (loop.end:) else()
+   usize P = Buf + usize(Offset): u32 N = Kernel.memory.read8(P): u8 T = Kernel.memory.read8(P + 1):
+   if[T == 4] (
+    if[Data and InDci != 0 and OutDci != 0] (loop.end:) else()
+    Data = Kernel.memory.read8(P + 2) == DataIf and Kernel.memory.read8(P + 5) == 10 and Kernel.memory.read8(P + 4) == 2:
+    Alt = u32(Kernel.memory.read8(P + 3)): InDci = 0: OutDci = 0: Last = 0:
+   ) else if[Data and T == 5] (
+    if[N < 7 or Kernel.bits.and(Kernel.memory.read8(P + 3),3) != 2] (feed(dead):) else()
+    u32 A = u32(Kernel.memory.read8(P + 2)): u32 Packet = Function.call(Drivers.UsbNet:Tether:Le16 [P + 4]):
+    if[A % 16 == 0 or Kernel.bits.and(A,0x70) != 0 or Speed == 2 or (Speed == 3 and Packet != 512) or (Speed >= 4 and Packet != 1024)] (feed(dead):) else()
+    if[Speed == 1 and Packet != 8 and Packet != 16 and Packet != 32 and Packet != 64] (feed(dead):) else()
+    if[A >= 128] (
+     if[InDci != 0] (feed(dead):) else()
+     InDci = (A % 16) * 2 + 1: InPacket = Packet: Last = InDci:
+    ) else (
+     if[OutDci != 0] (feed(dead):) else()
+     OutDci = (A % 16) * 2: OutPacket = Packet: Last = OutDci:
+    )
+   ) else if[Data and T == 0x30 and Last != 0] (
+    if[N < 6 or Kernel.memory.read8(P + 2) > 15] (feed(dead):) else()
+    if[Last == InDci] (InBurst = u32(Kernel.memory.read8(P + 2)):) else (OutBurst = u32(Kernel.memory.read8(P + 2)):)
+    Last = 0:
+   ) else (Last = 0:)
+   Offset = Offset + N:
+  )
+  feed(InDci != 0 and OutDci != 0):
+ )
+ silent status ReadMac[usize Buf] (
+  if[not Function.call(Drivers.Usb:Devices:Control [128,6,768,0,4])] (feed(dead):) else()
+  if[Kernel.memory.read8(Buf + 1) != 3 or Kernel.memory.read8(Buf) < 4] (feed(dead):) else()
+  u32 Lang = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2]):
+  if[not Function.call(Drivers.Usb:Devices:Control [128,6,768 + MacString,Lang,26])] (feed(dead):) else()
+  if[Kernel.memory.read8(Buf) != 26 or Kernel.memory.read8(Buf + 1) != 3] (feed(dead):) else()
+  Mac = 0: u32 I = 0:
+  loop (
+   if[I >= 12] (loop.end:) else()
+   u32 D = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2 + usize(I) * 2]):
+   if[D >= 48 and D <= 57] (D = D - 48:) else if[D >= 65 and D <= 70] (D = D - 55:) else if[D >= 97 and D <= 102] (D = D - 87:) else (feed(dead):)
+   usize Byte = Kernel.memory.addressOf(Mac) + usize(I / 2):
+   if[I % 2 == 0] (Kernel.memory.write8(Byte,u8(D * 16)):) else (Kernel.memory.write8(Byte,Kernel.memory.read8(Byte) + u8(D)):)
+   I = I + 1:
+  )
+  feed(Mac != 0 and Kernel.bits.and(Mac,1) == 0):
+ )
+
+ silent brain Arm[] (
+  Received = 0: NextPair = 0: PairEnd = 0: NdpNext = 0: NdpCount = 0:
+  Pending = Function.call(Drivers.Usb:Queue:Push [InRing,u64(Pool),ReceiveSize,0x424]):
+  Function.call(Drivers.Xhci:Host:Doorbell [Owner,InDci]):
+ )
+ noticed status Attach[u32 Id, u32 Speed, u32 Configs, u32 UsbId] (
+  if[Owner != 0 or Id == 0 or Configs == 0] (feed(dead):) else()
+  usize Buf = Function.call(Drivers.Usb:Devices:DescriptorBuffer []):
+  u32 I = 0: u32 Config = 0:
+  loop (
+   if[I >= Configs or I >= 8] (feed(dead):) else()
+   status Ok = dead:
+   if[I == 0] (Ok = Function.call(Drivers.Usb:Devices:Descriptor [2,9]):) else (Ok = Function.call(Drivers.Usb:Devices:Control [128,6,512 + I,0,9]):)
+   if[not Ok] (feed(dead):) else()
+   u32 Size = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2]):
+   if[Size >= 9 and Size <= 4096] (
+    if[I == 0] (Ok = Function.call(Drivers.Usb:Devices:Descriptor [2,Size]):) else (Ok = Function.call(Drivers.Usb:Devices:Control [128,6,512 + I,0,Size]):)
+    if[Ok] (
+     if[Function.call(Drivers.UsbNet:Tether:Parse [Buf,Size,Speed,Function.call(Drivers.UsbNet:Tether:Broadcom [UsbId])])] (Config = u32(Kernel.memory.read8(Buf + 5)): loop.end:) else()
+    ) else()
+   ) else()
+   I = I + 1:
+  )
+  if[Config == 0] (feed(dead):) else()
+  if[Kind != 255] (if[not Function.call(Drivers.UsbNet:Tether:ReadMac [Buf])] (feed(dead):) else()) else()
+  if[not Function.call(Drivers.Usb:Devices:Control [0,9,Config,0,0])] (feed(dead):) else()
+  ReceiveSize = 2048:
+  if[Kind == 13] (
+   if[not Function.call(Drivers.Usb:Devices:Control [0xa1,0x80,0,ControlIf,28])] (feed(dead):) else()
+   if[Function.call(Drivers.UsbNet:Tether:Le16 [Buf]) < 28 or Kernel.bits.and(Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2]),1) == 0] (feed(dead):) else()
+   ReceiveSize = Function.call(Drivers.UsbNet:Tether:Le32 [Buf + 4]):
+   OutLimit = Function.call(Drivers.UsbNet:Tether:Le32 [Buf + 16]):
+   OutDivisor = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 20]): OutRemainder = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 22]): OutAlignment = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 24]):
+   if[ReceiveSize < 2048 or OutLimit < 2048 or OutDivisor < 4 or OutDivisor > 512 or Kernel.bits.and(OutDivisor,OutDivisor - 1) != 0 or OutRemainder >= OutDivisor or OutAlignment < 4 or OutAlignment > 512 or Kernel.bits.and(OutAlignment,OutAlignment - 1) != 0] (feed(dead):) else()
+   if[ReceiveSize > 16384] (ReceiveSize = 16384:) else()
+   // NTH16 and no CRC are the default after configuration. Only request a
+   // format switch if the device also supports NTH32. Prefer a bounded NTB.
+   if[Kernel.bits.and(Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 2]),2) != 0] (
+    if[not Function.call(Drivers.Usb:Devices:Control [0x21,0x84,0,ControlIf,0])] (feed(dead):) else()
+   ) else()
+   if[not Function.call(Drivers.Usb:Devices:NetworkInputSize [ControlIf,ReceiveSize])] (feed(dead):) else()
+  ) else()
+  if[Alt != 0] (
+   if[not Function.call(Drivers.Usb:Devices:Control [1,11,Alt,DataIf,0])] (feed(dead):) else()
+  ) else()
+  if[Kind == 6 or Kernel.bits.and(NcmFlags,1) != 0] (
+   if[not Function.call(Drivers.Usb:Devices:Control [0x21,0x43,12,ControlIf,0])] (feed(dead):) else()
+  ) else()
+  InRing = Function.call(Drivers.Usb:Devices:NetworkRing [alive]): OutRing = Function.call(Drivers.Usb:Devices:NetworkRing [dead]):
+  Pool = Function.call(Drivers.Usb:Devices:NetworkBuffer []):
+  if[InRing == 0 or OutRing == 0 or Pool == 0] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:ConfigureBulkEndpoints [InDci,InPacket,InBurst,InRing,OutDci,OutPacket,OutBurst,OutRing])] (feed(dead):) else()
+  Owner = Id: Online = alive: Seq = 0: TxNext = 0: Generation = Generation + 1:
+  RootPort = Function.call(Drivers.Usb:Devices:NetworkRoot []):
+  TxTable = Function.call(Memory:Dma:Virtual [Pool + 32768]):
+  u32 J = 0: loop (if[J == 4] (loop.end:) else() Kernel.memory.write64(TxTable + usize(J) * 8,0): J = J + 1:)
+  if[Kind == 255] (
+   ReceiveSize = 4096: Ep0 = Function.call(Drivers.Usb:Devices:ActiveControlRing []):
+   RadioClaimed = Function.call(Drivers.UsbNet:Tether:RndisDriver [1,Function.call(Memory:Dma:Virtual [Pool + 4096]),12288]) == 1:
+   if[not RadioClaimed] (Owner = 0: Online = dead: feed(dead):) else()
+   Kernel.serial.write("ZOS_USB_BCM4320_READY\n"):
+  ) else()
+  Function.call(Drivers.UsbNet:Tether:Arm []):
+  Kernel.serial.write("ZOS_USB_NET_READY cdc="): Kernel.serial.number(Kind): Kernel.serial.write("\n"):
+  feed(alive):
+ )
+ noticed brain Detach[u32 Id] (
+  if[Owner == Id] (
+   Owner = 0: Online = dead: Pending = 0: Received = 0: Mac = 0:
+   if[RadioClaimed] (RadioClaimed = dead: u32 Clear = Function.call(Drivers.UsbNet:Tether:RndisDriver [0,0,0]):) else()
+   Kernel.serial.write("ZOS_USB_NET_REMOVED\n"):
+  ) else()
+ )
+ noticed u32 Revision[] (feed(Generation):)
+ noticed status Wireless[] (feed(RadioClaimed and Function.call(Drivers.UsbNet:Tether:Ready [])):)
+ noticed status Wired[] (feed(Kind != 255 and Function.call(Drivers.UsbNet:Tether:Ready [])):)
+ noticed u32 RndisIo[u32 Op,usize Data,u32 Bytes] export[zos_rndis_usb] (
+  if[Op == 255] (feed(0):) else()
+  if[Kind != 255 or not Online] (if[Op == 1 or Op == 2] (feed(0xffffffff):) else() feed(0):) else()
+  if[Op == 0] (feed(u32(Function.call(Drivers.UsbNet:Tether:Ready []))):) else()
+  if[Op == 1 or Op == 2] (
+   if[Data != Function.call(Memory:Dma:Virtual [Pool + 4096])] (feed(0xffffffff):) else()
+   feed(Function.call(Drivers.Usb:Devices:NetworkControl [Owner,Ep0,ControlIf,Op == 2,Pool + 4096,Bytes])):
+  ) else()
+  if[Op == 3] (feed(u32(Function.call(Drivers.UsbNet:Tether:Send [Data,Bytes]))):) else()
+  if[Op == 4] (feed(Function.call(Drivers.UsbNet:Tether:Receive [Data,Bytes])):) else()
+  if[Op == 5] (
+   u32 Attempt = 0:
+   loop (
+    Function.call(Drivers.Xhci:Host:Poll []):
+    if[not Online or Attempt == 80] (feed(0):) else()
+    u32 I = 0: loop (if[I >= 4] (feed(1):) else() if[Kernel.memory.read64(TxTable + usize(I) * 8) != 0] (loop.end:) else() I = I + 1:)
+    Kernel.time.sleepMs(1): Attempt = Attempt + 1:
+   )
+  ) else()
+  if[Op == 6] (Kernel.time.sleepMs(20):) else()
+  feed(0):
+ )
+ noticed status Ready[] (
+  if[not Online or not Function.call(Drivers.Xhci:Host:SlotReady [Owner])] (feed(dead):) else()
+  if[Function.call(Drivers.Xhci:Host:PortChanged [RootPort])] (feed(dead):) else()
+  feed(Function.call(Drivers.Xhci:Host:PortSpeed [RootPort]) != 0):
+ )
+ noticed u8 MacByte[u32 I] (
+  if[I >= 6 or not Online] (feed(0):) else()
+  feed(Kernel.memory.read8(Kernel.memory.addressOf(Mac) + usize(I))):
+ )
+ noticed status Completion[u32 Id, u32 Dci, usize Trb, u32 Code, u32 Residual] (
+  if[Id == Owner and Dci == OutDci and Online] (
+   if[Code != 1 or Residual != 0] (Online = dead: feed(alive):) else()
+   u32 J = 0: loop (
+    if[J == 4] (loop.end:) else()
+    usize Entry = TxTable + usize(J) * 8:
+    if[Kernel.memory.read64(Entry) == Trb] (Kernel.memory.write64(Entry,0): loop.end:) else()
+    J = J + 1:
+   )
+   feed(alive):
+  ) else()
+  if[Id != Owner or Dci != InDci or Trb != Pending or Pending == 0] (feed(dead):) else()
+  Pending = 0:
+  if[(Code == 1 or Code == 13) and Residual <= ReceiveSize] (Received = ReceiveSize - Residual:) else (Online = dead:)
+  feed(alive):
+ )
+ silent brain Copy[usize Dest, usize Src, u32 Size] (
+  u32 I = 0:
+  loop (if[I >= Size] (loop.end:) else()
+   Kernel.memory.write8(Dest + usize(I),Kernel.memory.read8(Src + usize(I))): I = I + 1:
+  )
+ )
+ // Advance through bounded NDP16 tables. A table may follow its payload
+ // or refer to another table. Remember visited offsets to reject cycles.
+ silent status NextDatagram[usize Buf] (
+  if[NdpCount == 0] (
+   if[Received < 28] (feed(dead):) else()
+   if[Function.call(Drivers.UsbNet:Tether:Le32 [Buf]) != 0x484d434e or Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 4]) != 12] (feed(dead):) else()
+   u32 Size = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 8]):
+   if[Size < 28 or Size > Received] (feed(dead):) else()
+   Received = Size: NdpNext = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + 10]):
+  ) else()
+  loop (
+   if[NextPair != 0] (
+    if[NextPair + 4 > PairEnd] (feed(dead):) else()
+    if[Function.call(Drivers.UsbNet:Tether:Le16 [Buf + NextPair]) != 0] (feed(alive):) else()
+    NextPair = 0:
+   ) else()
+   if[NdpNext < 12 or NdpNext % 4 != 0 or NdpNext > Received - 16 or NdpCount >= 16] (feed(dead):) else()
+   usize Visited = TxTable + 32: u32 I = 0:
+   loop (
+    if[I == NdpCount] (loop.end:) else()
+    if[Kernel.memory.read16(Visited + usize(I) * 2) == NdpNext] (feed(dead):) else()
+    I = I + 1:
+   )
+   Kernel.memory.write16(Visited + usize(NdpCount) * 2,u16(NdpNext)): NdpCount = NdpCount + 1:
+   NdpBase = NdpNext: usize P = Buf + usize(NdpBase):
+   u32 Size = Function.call(Drivers.UsbNet:Tether:Le16 [P + 4]):
+   if[Size < 16 or Size % 4 != 0 or Size > Received - NdpBase] (feed(dead):) else()
+   NdpNext = Function.call(Drivers.UsbNet:Tether:Le16 [P + 6]):
+   if[Function.call(Drivers.UsbNet:Tether:Le32 [P]) == 0x304d434e] (
+    PairEnd = NdpBase + Size:
+    if[Function.call(Drivers.UsbNet:Tether:Le32 [Buf + usize(PairEnd - 4)]) != 0] (feed(dead):) else()
+    NextPair = NdpBase + 8:
+   ) else()
+  )
+  feed(dead):
+ )
+ noticed u32 Receive[usize Dest, u32 Capacity] (
+  if[not Online] (feed(0):) else()
+  Function.call(Drivers.Xhci:Host:Poll []):
+  if[Pending != 0 or not Online] (feed(0):) else()
+  usize Buf = Function.call(Memory:Dma:Virtual [Pool]):
+  u32 Length = Received: u32 Offset = 0:
+  if[Kind == 255] (
+   if[NextPair > Received or Received - NextPair < 44] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+   usize P = Buf + usize(NextPair): u32 Msg = Function.call(Drivers.UsbNet:Tether:Le32 [P + 4]):
+   if[Function.call(Drivers.UsbNet:Tether:Le32 [P]) != 1 or Msg < 44 or Msg > Received - NextPair] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+   u32 Start = Function.call(Drivers.UsbNet:Tether:Le32 [P + 8]): Length = Function.call(Drivers.UsbNet:Tether:Le32 [P + 12]):
+   if[Start < 36 or Start > Msg - 8 or Length > Msg - 8 - Start] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+   Offset = NextPair + 8 + Start: NextPair = NextPair + Msg:
+  ) else if[Kind == 13] (
+   if[not Function.call(Drivers.UsbNet:Tether:NextDatagram [Buf])] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+   Offset = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + NextPair]):
+   Length = Function.call(Drivers.UsbNet:Tether:Le16 [Buf + NextPair + 2]): NextPair = NextPair + 4:
+  ) else()
+  if[Length < 14 or Length > 1514 or Length > Capacity or Offset > Received or Length > Received - Offset] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+  if[Kind == 13 and (Offset < 12 or (Offset < PairEnd and Offset + Length > NdpBase))] (Function.call(Drivers.UsbNet:Tether:Arm []): feed(0):) else()
+  Function.call(Drivers.UsbNet:Tether:Copy [Dest,Buf + Offset,Length]):
+  if[Kind == 6 or (Kind == 255 and Received - NextPair < 44)] (Function.call(Drivers.UsbNet:Tether:Arm []):) else()
+  feed(Length):
+ )
+
+ noticed status Send[usize Frame, u32 Bytes] (
+  if[not Online or Bytes < 14 or Bytes > 1514] (feed(dead):) else()
+  Function.call(Drivers.Xhci:Host:Poll []):
+  if[not Function.call(Drivers.UsbNet:Tether:Ready [])] (feed(dead):) else()
+  usize Entry = TxTable + usize(TxNext) * 8:
+  if[Kernel.memory.read64(Entry) != 0] (feed(dead):) else()
+  usize Phys = Pool + 16384 + usize(TxNext) * 4096: usize Buf = Function.call(Memory:Dma:Virtual [Phys]): u32 Size = Bytes: u32 Offset = 0:
+  if[Kind == 255] (
+   Offset = 44: Size = Bytes + Offset:
+   u32 I = 0: loop (if[I == 44] (loop.end:) else() Kernel.memory.write32(Buf + usize(I),0): I = I + 4:)
+   Kernel.memory.write32(Buf,1): Kernel.memory.write32(Buf + 8,36): Kernel.memory.write32(Buf + 12,Bytes):
+   Kernel.memory.write32(Buf + 4,Size):
+   if[Size % OutPacket == 0] (Kernel.memory.write8(Buf + usize(Size),0): Size = Size + 1:) else()
+  ) else if[Kind == 13] (
+   u32 Ndp = ((12 + OutAlignment - 1) / OutAlignment) * OutAlignment:
+   Offset = Ndp + 16:
+   // The alignment remainder applies to the network payload after Ethernet.
+   Offset = Offset + (OutRemainder + OutDivisor - ((Offset + 14) % OutDivisor)) % OutDivisor:
+   Size = Offset + Bytes:
+   if[Size > OutLimit or Size > 4096] (feed(dead):) else()
+   u32 Pad = 0: loop (if[Pad >= Offset] (loop.end:) else() Kernel.memory.write8(Buf + usize(Pad),0): Pad = Pad + 1:)
+   Kernel.memory.write32(Buf,0x484d434e): Kernel.memory.write16(Buf + 4,12): Kernel.memory.write16(Buf + 6,u16(Seq)):
+   Seq = (Seq + 1) % 65536: Kernel.memory.write16(Buf + 8,u16(Size)): Kernel.memory.write16(Buf + 10,u16(Ndp)):
+   Kernel.memory.write32(Buf + Ndp,0x304d434e): Kernel.memory.write16(Buf + Ndp + 4,16):
+   Kernel.memory.write16(Buf + Ndp + 8,u16(Offset)): Kernel.memory.write16(Buf + Ndp + 10,u16(Bytes)):
+  ) else()
+  Function.call(Drivers.UsbNet:Tether:Copy [Buf + usize(Offset),Frame,Bytes]):
+  // Submit asynchronously. An unplug or a backpressured phone must never
+  // stall unrelated keyboards and disks on the same xHCI controller.
+  usize Last = Function.call(Drivers.Usb:Queue:Push [OutRing,u64(Phys),Size,0x420]):
+  if[Size % OutPacket == 0 and (Kind == 6 or (Kind == 13 and Size < OutLimit))] (
+   Last = Function.call(Drivers.Usb:Queue:Push [OutRing,u64(Phys),0,0x420]):
+  ) else()
+  Kernel.memory.write64(Entry,u64(Last)): TxNext = (TxNext + 1) % 4:
+  Function.call(Drivers.Xhci:Host:Doorbell [Owner,OutDci]):
+  feed(alive):
+ )
+)

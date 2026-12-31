@@ -1,0 +1,218 @@
+zsharp = type.script
+
+// PCI configuration mechanism 1, segment zero. The boot CPU owns CF8/CFC
+// during discovery. Interrupt handlers and other CPUs must not interleave
+// a selector write with its corresponding data read.
+noticed room Bus[] (
+ u32 UsbControllers = 0:
+ u32 XhciControllers = 0:
+ u32 NetworkCandidates = 0:
+ status Rtl8821ceSeen = dead:
+ status Rtl8851beSeen = dead:
+ u32 NetworkSample = 0:
+ u32 Rtw88FactoryAddress = 0:
+ u32 Rtw88FactoryId = 0:
+ u32 HdaControllers = 0:
+ u32 HdaKinds = 0:
+ u32 EthernetControllers = 0:
+ status BindDrivers = dead:
+ u32 SelectedXhci = 0:
+ u8 SelectedXhciPriority = 0:
+ u32 HostA = 0: u32 HostB = 0: u32 HostC = 0: u32 HostD = 0:
+ u32 FunctionsSeen = 0:
+ u32 BridgesSeen = 0:
+ u64 BusMask0 = 0:
+ u64 BusMask1 = 0:
+ u64 BusMask2 = 0:
+ u64 BusMask3 = 0:
+
+ noticed u32 DeviceCount[] (feed(FunctionsSeen):)
+ noticed u32 UsbCount[] (feed(UsbControllers):)
+ noticed u32 HdaModel[] (feed(HdaKinds):)
+ noticed u32 HdaCount[] (feed(HdaControllers):)
+ noticed u32 EthernetCount[] (feed(EthernetControllers):)
+ noticed u32 XhciCount[] (feed(XhciControllers):)
+ noticed u32 NetworkCount[] (feed(NetworkCandidates):)
+ noticed status HasRtl8821ce[] (feed(Rtl8821ceSeen):)
+ noticed status HasRtl8851be[] (feed(Rtl8851beSeen):)
+ noticed u32 NetworkSampleAddress[] (feed(NetworkSample):)
+ noticed u32 FactoryRadioAddress[] (feed(Rtw88FactoryAddress):)
+ noticed u32 FactoryRadioId[] (feed(Rtw88FactoryId):)
+ noticed u32 XhciAddress[] (feed(SelectedXhci):)
+
+ // Start the chipset first to preserve keyboard and boot-disk ordering.
+ // Other class-compatible controllers own independent root ports.
+ noticed u32 AdditionalXhci[u32 Index] (
+  u32 Address = 0:
+  if[Index == 0] (Address = HostA:) else if[Index == 1] (Address = HostB:) else if[Index == 2] (Address = HostC:) else if[Index == 3] (Address = HostD:) else()
+  if[Address == SelectedXhci] (feed(0):) else()
+  feed(Address):
+ )
+ silent u8 XhciPriority[u32 Address, u32 Id, u8 Revision] (
+  if[Id == 0x000d1b36 or (Id == 0x7ae08086 and Address == 0x8000a000)] (feed(2):) else()
+  if[u16(Id) == 0x1022] (
+   // Preserve the preferred root-port order on the known ASUS board.
+   u32 Subsystem = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address,0x2c]):
+   if[Id == 0x43fc1022 and Subsystem == 0x11421b21 and Revision == 1] (feed(3):) else()
+   if[(Id == 0x15b61022 or Id == 0x15b71022 or Id == 0x15b81022) and
+      Subsystem == 0x88771043 and Revision == 0] (feed(2):) else()
+  ) else()
+  feed(1):
+ )
+
+ // Address is the enable bit plus bus/device/function bits. Offset selects
+ // an aligned DWORD in the first 256 configuration bytes.
+ noticed u32 ReadConfig32[u32 Address, u8 Offset] (
+  if[Kernel.bits.and(Address, u32(0xff0000ff)) != 0x80000000 or Offset % 4 != 0] (
+   feed(0xffffffff):
+  ) else()
+  Kernel.io.write32(0xcf8, Address + u32(Offset)):
+  feed(Kernel.io.read32(0xcfc)):
+ )
+
+ silent usize MaskAddress[u32 BusNumber] (
+  if[BusNumber < 64] (feed(Kernel.memory.addressOf(BusMask0)):) else()
+  if[BusNumber < 128] (feed(Kernel.memory.addressOf(BusMask1)):) else()
+  if[BusNumber < 192] (feed(Kernel.memory.addressOf(BusMask2)):) else()
+  feed(Kernel.memory.addressOf(BusMask3)):
+ )
+
+ silent brain Inspect[u32 BusNumber, u32 Slot, u32 Fn, u32 Address, u32 Id] (
+  u32 ClassInfo = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 8]):
+  u32 ClassPair = Kernel.bits.shiftRight(ClassInfo, 16):
+  u8 Interface = u8(Kernel.bits.shiftRight(ClassInfo, 8)):
+  FunctionsSeen = FunctionsSeen + 1:
+  if[ClassPair == 0x0403] (
+   HdaControllers = HdaControllers + 1:
+   if[Id == 0x7ad08086] (HdaKinds = Kernel.bits.or(HdaKinds,1):) else()
+   if[Id == 0x4f928086] (HdaKinds = Kernel.bits.or(HdaKinds,2):) else()
+  ) else()
+  if[ClassPair == 0x0200] (EthernetControllers = EthernetControllers + 1:) else()
+  if[BindDrivers] (
+   Function.call(Drivers.Internal:Disk:Observe [Address, Id]):
+   if[ClassPair == 0x0200] (Function.call(Drivers.Net:Ethernet:Observe [Address, Id]):) else()
+   if[ClassPair == 0x0108 and Interface == 2] (Function.call(Drivers.Nvme:Disk:Observe [Address]):) else()
+  ) else()
+
+  // A configured PCI-to-PCI bridge routes only its secondary..subordinate
+  // range. Routable child buses increase down the tree. The bitset dedupes
+  // repeated secondary numbers and bounds even malformed firmware topology.
+  if[ClassPair == 0x0604] (
+   u32 Header = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 12]):
+   if[Kernel.bits.and(Kernel.bits.shiftRight(Header, 16), u32(127)) == 1] (
+    BridgesSeen = BridgesSeen + 1:
+    u32 Range = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 24]):
+    u8 Primary = u8(Range):
+    u8 Secondary = u8(Kernel.bits.shiftRight(Range, 8)):
+    u8 Subordinate = u8(Kernel.bits.shiftRight(Range, 16)):
+    if[Primary == BusNumber and Secondary > BusNumber and Secondary <= Subordinate] (
+     usize Word = Function.call(Drivers.Pci:Bus:MaskAddress [Secondary]):
+     u64 Bit = Kernel.bits.shiftLeft(u64(1), usize(Secondary % 64)):
+     Kernel.memory.write64(Word, Kernel.bits.or(Kernel.memory.read64(Word), Bit)):
+    ) else()
+   ) else()
+  ) else()
+
+  if[ClassPair == 0x0c03 and Interface != 0xfe] (
+   UsbControllers = UsbControllers + 1:
+   if[Interface == 0x30] (
+    XhciControllers = XhciControllers + 1:
+    u8 Priority = Function.call(Drivers.Pci:Bus:XhciPriority [Address,Id,u8(ClassInfo)]):
+    if[HostA == 0] (HostA = Address:) else if[HostB == 0] (HostB = Address:) else if[HostC == 0] (HostC = Address:) else if[HostD == 0] (HostD = Address:) else()
+    if[Priority > SelectedXhciPriority] (SelectedXhci = Address: SelectedXhciPriority = Priority:) else()
+   ) else()
+  ) else()
+  // 02:80 is "other network controller". The vendor/device ID is needed
+  // to distinguish a WLAN chipset from other controllers in this subclass.
+  if[ClassPair == 0x0280] (
+   NetworkCandidates = NetworkCandidates + 1:
+   if[NetworkSample == 0] (NetworkSample = Address:) else()
+   if[Id == 0xc82110ec or Id == 0xb82110ec] (
+    Rtl8821ceSeen = alive: NetworkSample = Address:
+    if[BindDrivers] (Function.call(Drivers.Wireless:Radio:Observe [Address]):) else()
+   ) else if[Id == 0xb85110ec and not Rtl8851beSeen] (
+    Rtl8851beSeen = alive:
+    if[not Rtl8821ceSeen] (NetworkSample = Address:) else()
+    if[BindDrivers] (Function.call(Drivers.Wireless:Radio:Identify8851be [Address]):) else()
+   ) else if[Interface == 0 and (Id == 0xb82210ec or Id == 0xc82210ec or Id == 0xc82f10ec or Id == 0xd72310ec) and Rtw88FactoryAddress == 0] (
+    Rtw88FactoryAddress = Address: Rtw88FactoryId = Id:
+    if[not Rtl8821ceSeen and not Rtl8851beSeen] (NetworkSample = Address:) else()
+   ) else()
+  ) else()
+
+  if[ClassPair == 0x0c03 or ClassPair == 0x0280 or ClassPair == 0x0604] (
+   Kernel.serial.write("ZOS_PCI_ID bus="):
+   Kernel.serial.number(BusNumber):
+   Kernel.serial.write(" slot="):
+   Kernel.serial.number(Slot):
+   Kernel.serial.write(" fn="):
+   Kernel.serial.number(Fn):
+   Kernel.serial.write(" vendor="):
+   Kernel.serial.number(u16(Id)):
+   Kernel.serial.write(" device="):
+   Kernel.serial.number(Kernel.bits.shiftRight(Id, 16)):
+   Kernel.serial.write(" class="):
+   Kernel.serial.number(ClassPair):
+   Kernel.serial.write(" interface="):
+   Kernel.serial.number(Interface):
+   Kernel.serial.write("\n"):
+  ) else()
+ )
+
+ silent brain ScanBus[u32 BusNumber] (
+  u32 Slot = 0:
+  loop (
+   u32 Base = 0x80000000 + BusNumber * 65536 + Slot * 2048:
+   u32 Fn = 0:
+   u32 Count = 1:
+   loop (
+    u32 Address = Base + Fn * 256:
+    u32 Id = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 0]):
+    u16 Vendor = u16(Id):
+    if[Vendor != 0xffff and Vendor != 0] (
+     Function.call(Drivers.Pci:Bus:Inspect [BusNumber, Slot, Fn, Address, Id]):
+     if[Fn == 0] (
+      u32 Header = Function.call(Drivers.Pci:Bus:ReadConfig32 [Address, 12]):
+      if[Kernel.bits.and(Header, u32(0x00800000)) != 0] (Count = 8:) else()
+     ) else()
+    ) else()
+    Fn = Fn + 1:
+    if[Fn >= Count] (loop.end:) else()
+   )
+   Slot = Slot + 1:
+   if[Slot >= 32] (loop.end:) else()
+  )
+ )
+
+ silent brain Enumerate[status Attach] (
+  BindDrivers = Attach: NetworkSample = 0: Rtw88FactoryAddress = 0: Rtw88FactoryId = 0: Rtl8851beSeen = dead:
+  HostA = 0: HostB = 0: HostC = 0: HostD = 0:
+  HdaControllers = 0: HdaKinds = 0: EthernetControllers = 0:
+  UsbControllers = 0: XhciControllers = 0: NetworkCandidates = 0:
+  SelectedXhci = 0: SelectedXhciPriority = 0: FunctionsSeen = 0: BridgesSeen = 0: Rtl8821ceSeen = dead:
+  // Until ACPI host bridge resources are available, bus zero is the root.
+  BusMask0 = 1: BusMask1 = 0: BusMask2 = 0: BusMask3 = 0:
+  u32 BusNumber = 0:
+  u32 BusCount = 0:
+  loop (
+   usize Word = Function.call(Drivers.Pci:Bus:MaskAddress [BusNumber]):
+   u64 Bit = Kernel.bits.shiftLeft(u64(1), usize(BusNumber % 64)):
+   if[Kernel.bits.and(Kernel.memory.read64(Word), Bit) != 0] (
+    Function.call(Drivers.Pci:Bus:ScanBus [BusNumber]):
+    BusCount = BusCount + 1:
+   ) else()
+   BusNumber = BusNumber + 1:
+   if[BusNumber >= 256] (loop.end:) else()
+  )
+  if[BindDrivers] (Function.call(Drivers.Net:Ethernet:Scan []):) else()
+  Kernel.serial.write("ZOS_PCI_SUMMARY buses="): Kernel.serial.number(BusCount):
+  Kernel.serial.write(" functions="): Kernel.serial.number(FunctionsSeen):
+  Kernel.serial.write(" bridges="): Kernel.serial.number(BridgesSeen):
+  Kernel.serial.write(" usb="): Kernel.serial.number(UsbControllers):
+  Kernel.serial.write(" xhci="): Kernel.serial.number(XhciControllers):
+  Kernel.serial.write(" network_candidates="): Kernel.serial.number(NetworkCandidates):
+  Kernel.serial.write("\n"):
+ )
+ noticed brain Scan[] (Function.call(Drivers.Pci:Bus:Enumerate [alive]):)
+ noticed brain ScanReadOnly[] (Function.call(Drivers.Pci:Bus:Enumerate [dead]):)
+)

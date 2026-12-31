@@ -1,0 +1,430 @@
+zsharp = type.script
+
+// Boot keyboards and descriptor-driven pointers, including composite devices.
+// Each endpoint has one interrupt IN request pending. The controller may
+// complete it while a disk request is active; OnTransfer records that event.
+noticed room Keyboard[] (
+ usize Records = 0:
+ usize ScanTable = 0:
+ u64 Held = 0:
+ i64 X = 0:
+ i64 Y = 0:
+ u8 ButtonBits = 0:
+ status KeysSeen = dead:
+ status ReportKeys = dead:
+ u32 BluetoothInput = 0: u8 BluetoothButtons = 0:
+ status PointerSeen = dead:
+ status MotionSeen = dead:
+
+ noticed status KeyboardInputSeen[] (feed(KeysSeen):)
+ noticed status MouseInputSeen[] (feed(PointerSeen):)
+ noticed status MouseMotionSeen[] (feed(MotionSeen):)
+
+ // Configure a native report layout (0), select boot layout (1), decode one
+ // report (2) into X/Y and buttons, or clear held buttons after lost input (3).
+ silent u32 MouseReport[u32 Operation, usize Data, u32 Bytes, usize Result] import[zos_hid_mouse]:
+ silent u32 KeyReport[u32 Operation, usize Data, u32 Bytes, usize Packet] import[zos_hid_keyboard]:
+
+ // Each 64-byte software record stores slot, DCI, ring, DMA buffer, active TRB,
+ // completion code, bytes remaining, request length (byte 40), consecutive
+ // recovery attempts (byte 41), decoded mouse data and the owning EP0 ring.
+ silent brain Arm[usize Record] (
+  usize Ring = usize(Kernel.memory.read64(Record + 8)):
+  u64 Report = Kernel.memory.read64(Record + 16):
+  u32 Size = u32(Kernel.memory.read8(Record + 40)):
+  usize End = Function.call(Drivers.Usb:Queue:Push [Ring, Report, Size, 0x424]):
+  Kernel.memory.write32(Record + 32, 0):
+  Kernel.memory.write64(Record + 24, u64(End)):
+  Function.call(Drivers.Xhci:Host:Doorbell [Kernel.memory.read32(Record), Kernel.memory.read32(Record + 4)]):
+ )
+
+ noticed status OnTransfer[u32 Slot, u32 Dci, usize Trb, u32 Code, u32 Residual] (
+  if[Records == 0] (feed(dead):) else()
+  usize Index = 0:
+  loop (
+   if[Index == 2] (loop.end:) else()
+   usize R = Records + Index * 64:
+   if[Kernel.memory.read32(R) == Slot and Kernel.memory.read32(R + 4) == Dci and
+      Kernel.memory.read64(R + 24) == u64(Trb)] (
+    Kernel.memory.write64(R + 24, 0):
+    Kernel.memory.write32(R + 32, Code):
+    Kernel.memory.write32(R + 36, Residual):
+    feed(alive):
+   ) else()
+   Index = Index + 1:
+  )
+  feed(dead):
+ )
+
+ noticed u32 Interval[u32 Speed, u32 Period] (
+  if[Period == 0] (feed(0xffffffff):) else()
+  if[Speed >= 3] (
+   if[Period > 16] (feed(0xffffffff):) else()
+   feed(Period - 1):
+  ) else()
+  u32 Log = 3:
+  loop (
+   if[Period < 2] (loop.end:) else()
+   Log = Log + 1: Period = Period / 2:
+  )
+  feed(Log):
+ )
+
+ silent brain MakeScancodes[] (
+  // PC set-1 code -> USB usage, packed little-endian in groups of eight.
+  // E0/E1 prefixes have already been normalized to the demo's scan codes.
+  Kernel.memory.write64(ScanTable + 0, 0x232221201f1e2900):
+  Kernel.memory.write64(ScanTable + 8, 0x2b2a2e2d27262524):
+  Kernel.memory.write64(ScanTable + 16, 0x0c181c1715081a14):
+  Kernel.memory.write64(ScanTable + 24, 0x1604e028302f1312):
+  Kernel.memory.write64(ScanTable + 32, 0x330f0e0d0b0a0907):
+  Kernel.memory.write64(ScanTable + 40, 0x19061b1d31e13534):
+  Kernel.memory.write64(ScanTable + 48, 0x55e5383736101105):
+  Kernel.memory.write64(ScanTable + 56, 0x3e3d3c3b3a392ce2):
+  Kernel.memory.write64(ScanTable + 64, 0x4a4753434241403f):
+  Kernel.memory.write64(ScanTable + 72, 0x4d574f5d50564b52):
+  Kernel.memory.write64(ScanTable + 80, 0x446400004c494e51):
+  // E0 5B/5C correspond to left/right GUI in the boot report's modifier byte.
+  Kernel.memory.write64(ScanTable + 88, 0x000000e7e3000045):
+  // The extra entries hold keypad aliases for set-1 navigation codes 0x47..0x53.
+  Kernel.memory.write64(ScanTable + 96, 0x005e005c0061605f):
+  Kernel.memory.write64(ScanTable + 104, 0x00000063625b5a59):
+ )
+
+ silent status EnsureRecords[] (
+  if[Records == 0] (
+   usize Storage = Function.call(Memory:Dma:Allocate [256, 64]):
+   if[Storage == 0] (feed(dead):) else()
+   Records = Function.call(Memory:Dma:Virtual [Storage]):
+   ScanTable = Records + 128:
+   Function.call(Drivers.Hid:Keyboard:MakeScancodes []):
+  ) else()
+  feed(alive):
+ )
+ silent status Configure[u32 Slot, u32 Speed, u32 Kind, u32 Interface, u32 Dci, u32 Packet, u32 Period, u32 DescriptorBytes, status Boot] (
+  if[not Function.call(Drivers.Hid:Keyboard:EnsureRecords [])] (feed(dead):) else()
+  usize Record = Records + usize(Kind - 1) * 64:
+  if[Kernel.memory.read32(Record) != 0] (feed(dead):) else()
+  u32 Exp = Function.call(Drivers.Hid:Keyboard:Interval [Speed, Period]):
+  if[Exp > 15] (feed(dead):) else()
+  usize Other = Records + usize(2 - Kind) * 64:
+  if[Kernel.memory.read32(Other) == Slot and Kernel.memory.read32(Other + 4) == Dci] (feed(dead):) else()
+  status ReportMode = dead:
+  if[(Kind == 2 or not Boot) and DescriptorBytes > 0] (
+   usize Descriptor = Function.call(Drivers.Usb:Devices:ReportDescriptor [Interface, DescriptorBytes]):
+   if[Descriptor != 0] (
+    if[Kind == 2] (ReportMode = Function.call(Drivers.Hid:Keyboard:MouseReport [0, Descriptor, DescriptorBytes, usize(Packet)]) != 0:) else (
+     ReportMode = Function.call(Drivers.Hid:Keyboard:KeyReport [0, Descriptor, DescriptorBytes, usize(Packet)]) != 0:
+    )
+    if[Boot and ReportMode] (ReportMode = Function.call(Drivers.Usb:Devices:Control [0x21, 11, 1, Interface, 0]):) else()
+   ) else()
+  ) else()
+  if[not ReportMode] (
+   if[not Boot] (feed(dead):) else()
+   if[not Function.call(Drivers.Usb:Devices:Control [0x21, 11, 0, Interface, 0])] (feed(dead):) else()
+   if[Kind == 2] (Function.call(Drivers.Hid:Keyboard:MouseReport [1,0,0,0]):) else()
+  ) else()
+  usize Ring = Function.call(Drivers.Usb:Devices:InputRing [Kind]):
+  usize Buffer = Function.call(Drivers.Usb:Devices:HidBuffer [Kind]):
+  if[Ring == 0 or Buffer == 0] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:ConfigureInterrupt [Dci, Packet, Exp, Ring])] (feed(dead):) else()
+  Kernel.memory.write32(Record, Slot):
+  Kernel.memory.write32(Record + 4, Dci):
+  Kernel.memory.write64(Record + 8, u64(Ring)):
+  Kernel.memory.write64(Record + 16, u64(Buffer)):
+  Kernel.memory.write8(Record + 40, u8(Packet)):
+  Kernel.memory.write8(Record + 41, 0):
+  Kernel.memory.write64(Record + 56, u64(Function.call(Drivers.Usb:Devices:ActiveControlRing []))):
+  if[Kind == 2] (
+   PointerSeen = dead: MotionSeen = dead:
+   if[ReportMode] (Kernel.serial.write("ZOS_USB_MOUSE_REPORT_MODE\n"):) else (Kernel.serial.write("ZOS_USB_MOUSE_BOOT_MODE\n"):)
+   X = i64(Function.call(Compositor:Canvas:PrimaryWidth []) / 2): Y = i64(Function.call(Compositor:Canvas:PrimaryHeight []) / 2):
+   Kernel.serial.write("ZOS_USB_MOUSE_READY\n"):
+  ) else (KeysSeen = dead: ReportKeys = ReportMode: Kernel.serial.write("ZOS_USB_KEYBOARD_READY\n"):)
+  Function.call(Drivers.Hid:Keyboard:Arm [Record]):
+  feed(alive):
+ )
+
+ noticed status Attach[u32 Slot, u32 Speed] (
+  if[Speed < 1 or Speed > 5] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:Descriptor [2, 9])] (feed(dead):) else()
+  usize Buffer = Function.call(Drivers.Usb:Devices:DescriptorBuffer []):
+  if[Kernel.memory.read8(Buffer) != 9 or Kernel.memory.read8(Buffer + 1) != 2] (feed(dead):) else()
+  u32 Size = u32(Kernel.memory.read8(Buffer + 2)) + u32(Kernel.memory.read8(Buffer + 3)) * 256:
+  if[Size < 9 or Size > 4096] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Devices:Descriptor [2, Size])] (feed(dead):) else()
+  if[Kernel.memory.read8(Buffer) != 9 or Kernel.memory.read8(Buffer + 1) != 2 or
+     u32(Kernel.memory.read8(Buffer + 2)) + u32(Kernel.memory.read8(Buffer + 3)) * 256 != Size] (feed(dead):) else()
+  u32 Config = u32(Kernel.memory.read8(Buffer + 5)):
+  if[Config == 0] (feed(dead):) else()
+  // Validate the complete tree before binding the first endpoint. A broken
+  // descriptor later in the tree must not invalidate an already armed ring.
+  u32 Offset = 9:
+  status BootInput = dead:
+  loop (
+   if[Offset == Size] (loop.end:) else()
+   if[Size - Offset < 2] (feed(dead):) else()
+   usize DescriptorAt = Buffer + usize(Offset):
+   u32 DescriptorBytes = u32(Kernel.memory.read8(DescriptorAt)):
+   u8 DescriptorType = Kernel.memory.read8(DescriptorAt + 1):
+   if[DescriptorBytes < 2 or DescriptorBytes > Size - Offset or
+      (DescriptorType == 4 and DescriptorBytes < 9) or (DescriptorType == 5 and DescriptorBytes < 7)] (feed(dead):) else()
+   if[DescriptorType == 4] (
+    if[Kernel.memory.read8(DescriptorAt + 3) == 0 and Kernel.memory.read8(DescriptorAt + 5) == 3 and
+       Kernel.memory.read8(DescriptorAt + 6) == 1 and (Kernel.memory.read8(DescriptorAt + 7) == 1 or Kernel.memory.read8(DescriptorAt + 7) == 2)] (BootInput = alive:) else()
+   ) else()
+   Offset = Offset + DescriptorBytes:
+  )
+  Offset = 9:
+  status Selected = dead:
+  status Attached = dead:
+  u32 Interface = 0:
+  u32 Kind = 0:
+  status Boot = dead:
+  u32 ReportBytes = 0:
+  loop (
+   if[Offset == Size] (loop.end:) else()
+   usize At = Buffer + usize(Offset):
+   u32 Len = u32(Kernel.memory.read8(At)):
+   u8 Type = Kernel.memory.read8(At + 1):
+   if[Type == 4] (
+    Kind = 0: ReportBytes = 0:
+    if[Kernel.memory.read8(At + 3) == 0 and Kernel.memory.read8(At + 5) == 3] (
+     Boot = Kernel.memory.read8(At + 6) == 1:
+     if[Boot] (Kind = u32(Kernel.memory.read8(At + 7)):) else if[Kernel.memory.read8(At + 6) == 0] (Kind = 2:) else()
+     Interface = u32(Kernel.memory.read8(At + 2)):
+    ) else()
+   ) else if[Type == 0x21 and Kind == 2 and Len >= 6] (
+    u32 Entries = u32(Kernel.memory.read8(At + 5)):
+    if[Entries <= (Len - 6) / 3] (
+     u32 N = 0:
+     loop (
+      if[N == Entries] (loop.end:) else()
+      usize Entry = At + 6 + usize(N) * 3:
+      if[Kernel.memory.read8(Entry) == 0x22] (
+       ReportBytes = u32(Kernel.memory.read8(Entry + 1)) + u32(Kernel.memory.read8(Entry + 2)) * 256:
+       loop.end:
+      ) else()
+      N = N + 1:
+     )
+    ) else()
+   ) else if[Type == 5 and (Kind == 1 or Kind == 2)] (
+    u32 Ep = u32(Kernel.memory.read8(At + 2)):
+    u32 Packet = u32(Kernel.memory.read8(At + 4)) + u32(Kernel.memory.read8(At + 5)) * 256:
+    status Single = alive:
+    if[Speed >= 4] (
+     usize Companion = At + usize(Len):
+     Single = dead:
+     if[Size - Offset - Len >= 6] (
+      Single = Kernel.memory.read8(Companion) == 6 and Kernel.memory.read8(Companion + 1) == 0x30 and
+               Kernel.memory.read8(Companion + 2) == 0 and Kernel.memory.read8(Companion + 3) == 0 and
+               u32(Kernel.memory.read8(Companion + 4)) + u32(Kernel.memory.read8(Companion + 5)) * 256 == Packet:
+     ) else()
+    ) else()
+    if[Single and Ep > 128 and Ep <= 143 and Kernel.bits.and(Kernel.memory.read8(At + 3), 3) == 3 and
+       Packet <= 64 and ((Kind == 1 and Packet >= 8) or (Kind == 2 and Packet >= 3))] (
+     if[not Selected] (
+      if[not Function.call(Drivers.Usb:Devices:Control [0, 9, Config, 0, 0])] (feed(dead):) else()
+      Selected = alive:
+     ) else()
+     if[Function.call(Drivers.Hid:Keyboard:Configure [Slot, Speed, Kind, Interface,
+         (Ep - 128) * 2 + 1, Packet, u32(Kernel.memory.read8(At + 6)), ReportBytes, Boot])] (
+      Attached = alive: Kind = 0:
+     ) else if[not Boot and not BootInput] (
+      if[Function.call(Drivers.Hid:Keyboard:Configure [Slot,Speed,1,Interface,(Ep-128)*2+1,Packet,u32(Kernel.memory.read8(At + 6)),ReportBytes,dead])] (
+       Attached = alive: Kind = 0:
+      ) else()
+     ) else()
+    ) else()
+   ) else()
+   Offset = Offset + Len:
+  )
+  feed(Attached):
+ )
+
+ // Boot keyboards report error usages in place of the six key selectors
+ // during rollover. Preserve held key state while still applying modifiers.
+ silent u64 KeyboardState[u64 Previous, u64 Report] (
+  usize Bit = 16:
+  loop (
+   if[Bit >= 64] (loop.end:) else()
+   u8 Usage = u8(Kernel.bits.shiftRight(Report, Bit)):
+   if[Usage >= 1 and Usage <= 3] (
+    feed(Kernel.bits.or(Kernel.bits.and(Previous, 0xffffffffffff0000), Kernel.bits.and(Report, 255))):
+   ) else()
+   Bit = Bit + 8:
+  )
+  feed(Report):
+ )
+ silent i64 Move[i64 Current, i32 Delta, usize Limit, status Absolute] (
+  if[Limit == 0] (feed(0):) else()
+  if[Absolute] (feed(i64(u64(Delta) * u64(Limit - 1) / 65535)):) else()
+  i64 Value = Current + i64(Delta):
+  if[Value < 0] (feed(0):) else()
+  if[u64(Value) >= u64(Limit)] (feed(i64(Limit - 1)):) else()
+  feed(Value):
+ )
+ silent brain PollBluetooth[] (
+  u32 Old = BluetoothInput:
+  BluetoothInput = Function.call(Drivers.BtAcl:Media:HidReady []):
+  if[Kernel.bits.and(BluetoothInput,1) != 0 and ScanTable == 0] (Function.call(Drivers.Hid:Keyboard:EnsureRecords []):) else()
+  BluetoothButtons = 0:
+  if[Kernel.bits.and(BluetoothInput,2) == 0] (feed:) else()
+  if[Kernel.bits.and(Old,2) == 0 and not Function.call(Drivers.Hid:Keyboard:MouseReady [])] (
+   X = i64(Function.call(Compositor:Canvas:PrimaryWidth []) / 2): Y = i64(Function.call(Compositor:Canvas:PrimaryHeight []) / 2):
+  ) else()
+  u32 Sample = Function.call(Drivers.BtAcl:Media:HidPointer []):
+  if[Kernel.bits.and(Sample,0x80000000) == 0] (feed:) else()
+  i32 DX = i32(Kernel.bits.and(Sample,4095)): i32 DY = i32(Kernel.bits.and(Sample / 4096,4095)):
+  if[DX >= 2048] (DX = DX - 4096:) else()
+  if[DY >= 2048] (DY = DY - 4096:) else()
+  BluetoothButtons = u8(Kernel.bits.and(Sample / 16777216,7)):
+  X = Function.call(Drivers.Hid:Keyboard:Move [X,DX,Kernel.boot.framebufferWidth(),dead]):
+  u32 Head = Function.call(Compositor:Canvas:HeadAt [usize(X)]):
+  Y = Function.call(Drivers.Hid:Keyboard:Move [Y,DY,Function.call(Compositor:Canvas:Output [Head,2]),dead]):
+ )
+ // Run recovery in the shell's poll, after the completion has been consumed.
+ // Processing a completion inside the xHCI dispatcher must never block on a
+ // second command on the same event ring.
+ silent status Recover[usize R, u32 Code] (
+  if[Code != 4 and Code != 6] (feed(dead):) else()
+  u8 Attempts = Kernel.memory.read8(R + 41):
+  if[Attempts >= 3] (feed(dead):) else()
+  Kernel.memory.write8(R + 41, Attempts + 1):
+  u32 Slot = Kernel.memory.read32(R): u32 Dci = Kernel.memory.read32(R + 4):
+  // Both errors halt the host endpoint. Use a hard reset for direct and
+  // hub-attached devices. CLEAR_FEATURE resets the device's DATA toggle
+  // even after a transaction error; Reset Endpoint (TSP=0) resets its peer.
+  if[not Function.call(Drivers.Usb:Devices:ClearInputHalt [Slot,usize(Kernel.memory.read64(R + 56)),Dci])] (feed(dead):) else()
+  if[not Function.call(Drivers.Usb:Queue:ResumeHalted [Slot,Dci,usize(Kernel.memory.read64(R + 8))])] (feed(dead):) else()
+  Function.call(Drivers.Hid:Keyboard:Arm [R]):
+  Kernel.serial.write("ZOS_USB_INPUT_RECOVERED slot="): Kernel.serial.number(Slot):
+  Kernel.serial.write(" dci="): Kernel.serial.number(Dci): Kernel.serial.write("\n"):
+  feed(alive):
+ )
+ noticed brain Poll[] (
+  // Service the shared event ring even with only a USB speaker attached.
+  Function.call(Drivers.Xhci:Host:Poll []):
+  Function.call(Drivers.Hid:Keyboard:PollBluetooth []):
+  if[Records == 0] (feed:) else()
+  if[Function.call(Drivers.Xhci:Host:Ready [] ) == 0] (
+   Kernel.memory.write32(Records, 0): Kernel.memory.write32(Records + 64, 0):
+   Held = 0: ReportKeys = dead: ButtonBits = 0: KeysSeen = dead: PointerSeen = dead: MotionSeen = dead:
+   feed:
+  ) else()
+  usize Index = 0:
+  loop (
+   if[Index == 2] (loop.end:) else()
+   usize R = Records + Index * 64:
+   u32 Owner = Kernel.memory.read32(R):
+   if[Owner != 0 and not Function.call(Drivers.Xhci:Host:SlotReady [Owner])] (
+    Function.call(Drivers.Hid:Keyboard:Detach [Owner]):
+   ) else()
+   u32 Code = Kernel.memory.read32(R + 32):
+   if[Kernel.memory.read32(R) != 0 and Code != 0] (
+    u32 Size = u32(Kernel.memory.read8(R + 40)):
+    u32 Left = Kernel.memory.read32(R + 36):
+    if[(Code != 1 and Code != 13) or Left > Size] (
+     // A release report may have been lost along with the failed transfer.
+     if[Index == 0] (Held = 0: if[ReportKeys] (Function.call(Drivers.Hid:Keyboard:KeyReport [3,0,0,0]):) else()) else (ButtonBits = 0: Function.call(Drivers.Hid:Keyboard:MouseReport [3,0,0,0]):)
+     if[not Function.call(Drivers.Hid:Keyboard:Recover [R,Code])] (
+      Kernel.serial.write("ZOS_USB_INPUT_FAILED slot="): Kernel.serial.number(Kernel.memory.read32(R)):
+      Kernel.serial.write(" dci="): Kernel.serial.number(Kernel.memory.read32(R + 4)):
+      Kernel.serial.write(" code="): Kernel.serial.number(Code): Kernel.serial.write("\n"):
+      Kernel.memory.write32(R, 0):
+      if[Index == 0] (KeysSeen = dead:) else (PointerSeen = dead: MotionSeen = dead:)
+     ) else()
+    ) else (
+     Kernel.memory.write8(R + 41, 0):
+     usize Report = Function.call(Memory:Dma:Virtual [usize(Kernel.memory.read64(R + 16))]):
+     if[Index == 0] (
+      if[ReportKeys] (
+       if[Function.call(Drivers.Hid:Keyboard:KeyReport [1,Report,Size-Left,0]) != 0] (KeysSeen = alive:) else()
+      ) else if[Size - Left >= 8] (
+       u64 Next = Function.call(Drivers.Hid:Keyboard:KeyboardState [Held, Kernel.memory.read64(Report)]):
+       if[Next != Held] (KeysSeen = alive:) else()
+       Held = Next:
+      ) else()
+     ) else if[Function.call(Drivers.Hid:Keyboard:MouseReport [2,Report,Size-Left,R+44]) != 0] (
+      i32 DX = i32(Kernel.memory.read32(R + 44)): i32 DY = i32(Kernel.memory.read32(R + 48)):
+      PointerSeen = alive:
+      u32 Flags = Kernel.memory.read32(R + 52):
+      ButtonBits = u8(Flags):
+      i64 OldX = X: i64 OldY = Y:
+      X = Function.call(Drivers.Hid:Keyboard:Move [X, DX, Kernel.boot.framebufferWidth(),Kernel.bits.and(Flags,256) != 0]):
+      u32 Head = Function.call(Compositor:Canvas:HeadAt [usize(X)]):
+      Y = Function.call(Drivers.Hid:Keyboard:Move [Y, DY, Function.call(Compositor:Canvas:Output [Head,2]),Kernel.bits.and(Flags,512) != 0]):
+      if[X != OldX or Y != OldY] (MotionSeen = alive:) else()
+     ) else()
+     Function.call(Drivers.Hid:Keyboard:Arm [R]):
+    )
+   ) else()
+   Index = Index + 1:
+  )
+ )
+ noticed brain Detach[u32 Slot] (
+  if[Records == 0 or Slot == 0] (feed:) else()
+  usize Index = 0:
+  loop (
+   if[Index >= 2] (loop.end:) else()
+   usize R = Records + Index * 64:
+   if[Kernel.memory.read32(R) == Slot] (
+    Kernel.memory.write32(R, 0):
+    Kernel.memory.write64(R + 24, 0):
+    Kernel.memory.write32(R + 32, 0):
+    if[Index == 0] (Held = 0: ReportKeys = dead: KeysSeen = dead:) else (ButtonBits = 0: PointerSeen = dead: MotionSeen = dead:)
+   ) else()
+   Index = Index + 1:
+  )
+ )
+ noticed status KeyboardReady[] (
+  if[Records == 0] (feed(dead):) else()
+  feed(Kernel.memory.read32(Records) != 0):
+ )
+ noticed status MouseReady[] (
+  if[Records == 0] (feed(dead):) else()
+  feed(Kernel.memory.read32(Records + 64) != 0):
+ )
+ noticed status PointerReady[] (feed(Kernel.bits.and(BluetoothInput,2) != 0 or Function.call(Drivers.Hid:Keyboard:MouseReady [])):)
+ noticed u32 UsbRoles[u32 Slot] (
+  if[Records == 0 or Slot == 0] (feed(0):) else()
+  u32 Roles = 0:
+  if[Kernel.memory.read32(Records) == Slot] (Roles = 1:) else()
+  if[Kernel.memory.read32(Records + 64) == Slot] (Roles = Roles + 2:) else()
+  feed(Roles):
+ )
+ noticed usize PointerX[] (feed(usize(X)):)
+ noticed usize PointerY[] (feed(usize(Y)):)
+ noticed u8 Buttons[] (feed(Kernel.bits.or(ButtonBits,BluetoothButtons)):)
+
+ silent status UsageDown[u8 Usage] (
+  if[Usage == 0] (feed(dead):) else()
+  if[Kernel.bits.and(BluetoothInput,1) != 0] (
+   if[Function.call(Drivers.BtAcl:Media:HidKey [u32(Usage)])] (feed(alive):) else()
+  ) else()
+  if[ReportKeys] (feed(Function.call(Drivers.Hid:Keyboard:KeyReport [2,0,u32(Usage),0]) != 0):) else()
+  if[Usage >= 0xe0 and Usage <= 0xe7] (
+   u8 Bit = Kernel.bits.shiftLeft(u8(1), usize(Usage - 0xe0)):
+   feed(Kernel.bits.and(u8(Held), Bit) != 0):
+  ) else()
+  usize Bit = 16:
+  loop (
+   if[Bit >= 64] (loop.end:) else()
+   u8 Key = u8(Kernel.bits.shiftRight(Held, Bit)):
+   if[Key == Usage] (feed(alive):) else()
+   Bit = Bit + 8:
+  )
+  feed(dead):
+ )
+ noticed status KeyDown[u16 Code] (
+  if[Kernel.input.keyDown(Code)] (feed(alive):) else()
+  if[ScanTable == 0 or Code > 0x5c or (Held == 0 and not ReportKeys and Kernel.bits.and(BluetoothInput,1) == 0)] (feed(dead):) else()
+  u8 Usage = Kernel.memory.read8(ScanTable + usize(Code)):
+  if[Function.call(Drivers.Hid:Keyboard:UsageDown [Usage])] (feed(alive):) else()
+  u8 Alternate = 0:
+  if[Usage == 0xe0 or Usage == 0xe2] (Alternate = Usage + 4:) else if[Code >= 0x47 and Code <= 0x53] (
+   Alternate = Kernel.memory.read8(ScanTable + 96 + usize(Code - 0x47)):
+  ) else if[Code == 0x1c] (Alternate = 0x58:) else if[Code == 0x35] (Alternate = 0x54:) else()
+  feed(Function.call(Drivers.Hid:Keyboard:UsageDown [Alternate])):
+ )
+)

@@ -1,0 +1,133 @@
+zsharp = type.script
+
+// Hosted Gen 2 code. Packages/ keeps it out of the freestanding kernel scan.
+noticed room Release[] (
+ import ZSharp.CLI():
+ import ZSharp.JSON():
+ import ZSharp.Crypto():
+ import zos_tools.Wire():
+
+ // Match the menu order in Launcher.zsharp. Games override any category tag.
+ silent text() Tags = ["other","games","entertainment","music","internet","productivity","photos","utilities"]:
+
+ silent number Category[number Kind, text Name, text Tag] (
+  if[Kind == 2] (feed(1):) else()
+  number I = 0:
+  loop (
+   if[I == Tags.Length] (loop.end:) else()
+   if[Tags[I] == Tag] (feed(I):) else()
+   I = I + 1:
+  )
+  if[Name == "netflix" or Name == "hulu"] (feed(2):) else()
+  if[Name == "spotify" or Name == "apple music"] (feed(3):) else()
+  if[Name == "browseros" or Name == "discord"] (feed(4):) else()
+  feed(0):
+ )
+
+ silent text Bytes[text Hex] (
+  if[not Regex.test(Hex, "^[0-9a-f]{64}$")] (
+   CLI.error("Invalid package digest"):
+   CLI.exit(1):
+  ) else()
+  text Items = Regex.replace(Hex, "(..)", "0x$1,"):
+  feed("{" + Regex.replace(Items, ",$", "") + "}"):
+ )
+
+ // A private, ordered list keeps the OS argument limit independent of the
+ // archive member count. Paths containing line breaks are staged under aliases.
+ silent brain Archive[text Input, text Destination] (
+  text() Members = Regex.matches(FS.readText(Input), "[^\\n]+"):
+  FS.storeZip(Destination, Members):
+  Print(FS.sha256(Destination)):
+ )
+
+ // Build the raw disk preload and its little-endian index from the exact
+ // payloads checked by the guest package reader.
+ silent brain Preload[text Input] (
+  text Root = Path.parent(Input):
+  JSON Data = JSON.parse(FS.readText(Input)):
+  text Blob = Path.join(Root, "preload.bin"):
+  FS.writeNewHex(Blob, ""):
+  text Index = "5a4f53504b475831" + Function.call(Wire:Wire:Little32 [Data.entries.Length]):
+  number I = 0:
+  number Offset = 0:
+  loop (
+   if[I == Data.entries.Length] (loop.end:) else()
+   JSON Item = Data.entries[I]:
+   text Payload = Path.join(Root, "package-" + I):
+   if[Item.offset != Offset or Item.size != Function.call(Wire:Wire:Size [Payload]) or FS.sha256(Payload) != Item.sha256] (
+    CLI.error("Changed preload file " + I):
+    CLI.exit(1):
+   ) else()
+   Offset = Offset + Item.size:
+   if[Offset > 36700160] (CLI.error("Preload exceeds 35 MiB"): CLI.exit(1):) else()
+   FS.appendHex(Blob, FS.readHex(Payload, 0, Item.size)):
+   Index = Index + Function.call(Wire:Wire:Little32 [Item.offset]) + Function.call(Wire:Wire:Little32 [Item.size]) + Item.sha256:
+   I = I + 1:
+  )
+  FS.writeNewHex(Path.join(Root, "preload.index"), Index):
+ )
+
+ silent brain Catalog[text Input, text Destination] (
+  JSON Data = JSON.parse(FS.readText(Input)):
+  number Count = Data.entries.Length:
+  if[Count > 127] (
+   CLI.error("The installed catalog supports up to 127 packages."):
+   CLI.exit(1):
+  ) else()
+  text Out = "#include \"catalog.h\"\n":
+  if[Data.optional] (
+   Out = "/* Generated alongside optional-apps.zip. */\n" + Out:
+   Out = Out + "const uint32_t zos_optional_count = " + Count + ";\n":
+   Out = Out + "const uint32_t zos_optional_skipped = " + Data.skipped + ";\n":
+   Out = Out + "const uint32_t zos_optional_zip_size = " + Data.size + ";\n":
+   Out = Out + "const uint8_t zos_optional_digest[32] = " + Function.call(Release:Release:Bytes [Data.sha256]) + ";\n":
+   Out = Out + "const struct zos_catalog_item zos_optional_catalog[] = {\n":
+  ) else (
+   Function.call(Release:Release:Preload [Input]):
+   Out = Out + "const uint32_t zos_catalog_count = " + Count + ";\n":
+   Out = Out + "const struct zos_catalog_item zos_catalog[] = {\n":
+  )
+  number I = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   JSON Item = Data.entries[I]:
+   number Group = Function.call(Release:Release:Category [Item.kind, Item.folded, Item.tag]):
+   // Package names have already been restricted to printable ASCII.
+   // Escape question marks too, so C cannot interpret a trigraph.
+   text Title = Regex.replace(JSON.stringify(Item.name), "[?]", "\\077"):
+   text Key = Function.call(Release:Release:Bytes [Crypto.sha256(Item.pid)]):
+   text Digest = Function.call(Release:Release:Bytes [Item.sha256]):
+   Out = Out + "    {" + Item.offset + ", " + Item.size + ", " + Item.kind + ", " + Title + ", " + Key + ", " + Digest + ", " + Group + "},\n":
+   I = I + 1:
+  )
+  if[Count == 0] (Out = Out + "    {0},\n":) else()
+  FS.writeNew(Destination, Out + "};\n"):
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length == 2] (
+   if[Args[0] == "iso-name"] (
+    text Label = Regex.replace(FS.readText(Args[1]), "[\\r\\n]+$", ""):
+    if[not Regex.test(Label, "^[A-Za-z0-9][A-Za-z0-9.+-]*$")] (
+     CLI.error("Expected one release label in VERSION (for example A27.0.0.0)."):
+     CLI.exit(1):
+    ) else()
+    Print("ZombieOS-" + Label + ".iso"):
+    feed:
+   ) else()
+  ) else if[Args.Length == 3] (
+   if[Args[0] == "archive"] (
+    Function.call(Release:Release:Archive [Args[1],Args[2]]):
+    feed:
+   ) else()
+   if[Args[0] == "catalog"] (
+    Function.call(Release:Release:Catalog [Args[1],Args[2]]):
+    feed:
+   ) else()
+  ) else()
+  CLI.error("Usage: Release.zsharp -- iso-name VERSION | archive LIST OUTPUT.zip | catalog INPUT.json OUTPUT.c"):
+  CLI.exit(2):
+ )
+)

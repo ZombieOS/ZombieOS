@@ -1,0 +1,240 @@
+zsharp = type.script
+
+// Transitional virtio-net over PCI I/O ports, with polled split queues.
+// No offloads or mergeable buffers: each frame has a separate ten-byte
+// legacy virtio header. Only the Ethernet bytes cross the public interface.
+noticed room Ethernet[] (
+ u32 Candidate = 0:
+ u32 RealtekAddress = 0:
+ u32 RealtekId = 0:
+ u16 Io = 0:
+ u16 DeviceConfig = 0:
+ status Started = dead:
+ status Online = dead:
+ status HasLinkStatus = dead:
+ u64 Mac = 0:
+ u16 RxSize = 0:
+ u16 TxSize = 0:
+ usize RxAvail = 0:
+ usize RxUsed = 0:
+ usize TxAvail = 0:
+ usize TxUsed = 0:
+ usize TxDesc = 0:
+ usize TxBuffer = 0:
+ usize RxBuffers = 0:
+ u16 RxSlots = 0:
+ u16 RxSeen = 0:
+ u16 TxSeen = 0:
+
+ noticed brain Observe[u32 Address, u32 Id] (
+  if[not Started and RealtekAddress == 0 and (Id == 0x816810ec or Id == 0x813910ec)] (
+   RealtekAddress = Address: RealtekId = Id:
+  ) else()
+  if[not Started and Candidate == 0 and Id == 0x10001af4] (Candidate = Address:) else()
+ )
+
+ // MSI-X moves the device-specific register window by four bytes even when
+ // no vectors are allocated. INTx and queue interrupts remain suppressed.
+ silent u16 ConfigOffset[] (
+  u32 Flags = Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, 4]):
+  if[Kernel.bits.and(Flags, 0x100000) == 0] (feed(20):) else()
+  u32 Cap = Kernel.bits.and(Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, 52]), 252):
+  u32 Hops = 0:
+  loop (
+   if[Cap == 0] (feed(20):) else()
+   if[Cap < 64 or Hops >= 48] (feed(0):) else()
+   u32 Data = Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, u8(Cap)]):
+   if[u8(Data) == 17] (
+    if[Kernel.bits.and(Data, 0x80000000) != 0] (feed(24):) else (feed(20):)
+   ) else()
+   Cap = Kernel.bits.and(Kernel.bits.shiftRight(Data, 8), 252):
+   Hops = Hops + 1:
+  )
+  feed(0):
+ )
+
+ silent brain Descriptor[usize At, usize Address, u32 Bytes, u16 Flags, u16 Next] (
+  Kernel.memory.write64(At, Address): Kernel.memory.write32(At + 8, Bytes):
+  Kernel.memory.write16(At + 12, Flags): Kernel.memory.write16(At + 14, Next):
+ )
+
+ silent status Queue[u16 Number] (
+  Kernel.io.write16(Io + 14, Number):
+  u16 Size = Kernel.io.read16(Io + 12):
+  if[Size < 2 or Size > 32768 or Kernel.bits.and(Size, Size - 1) != 0 or Kernel.io.read32(Io + 8) != 0] (feed(dead):) else()
+  usize AvailOffset = usize(Size) * 16:
+  usize UsedOffset = Kernel.bits.and(AvailOffset + 6 + usize(Size) * 2 + 4095, Kernel.bits.not(usize(4095))):
+  usize Physical = Function.call(Memory:Dma:Allocate [UsedOffset + 6 + usize(Size) * 8, 4096]):
+  if[Physical == 0] (feed(dead):) else()
+  usize Table = Function.call(Memory:Dma:Virtual [Physical]):
+  usize Avail = Table + AvailOffset:
+  Kernel.memory.write16(Avail, 1):
+  if[Number == 0] (
+   RxSize = Size:
+   RxAvail = Avail: RxUsed = Table + UsedOffset:
+   RxSlots = Size / 2:
+   if[RxSlots > 32] (RxSlots = 32:) else()
+   usize Pool = Function.call(Memory:Dma:Allocate [usize(RxSlots) * 1536, 16]):
+   if[Pool == 0] (feed(dead):) else()
+   RxBuffers = Function.call(Memory:Dma:Virtual [Pool]):
+   u16 I = 0:
+   loop (
+    if[I >= RxSlots] (loop.end:) else()
+    usize Base = Pool + usize(I) * 1536:
+    usize Pair = Table + usize(I) * 32:
+    Function.call(Drivers.Net:Ethernet:Descriptor [Pair, Base, 10, 3, I * 2 + 1]):
+    Function.call(Drivers.Net:Ethernet:Descriptor [Pair + 16, Base + 16, 1514, 2, 0]):
+    Kernel.memory.write16(Avail + 4 + usize(I) * 2, I * 2):
+    I = I + 1:
+   )
+   Kernel.memory.write16(Avail + 2, RxSlots):
+  ) else (
+   TxSize = Size: TxDesc = Table: TxAvail = Avail: TxUsed = Table + UsedOffset:
+   usize Buffer = Function.call(Memory:Dma:Allocate [1536, 16]):
+   if[Buffer == 0] (feed(dead):) else()
+   TxBuffer = Function.call(Memory:Dma:Virtual [Buffer]):
+   Function.call(Drivers.Net:Ethernet:Descriptor [Table, Buffer, 10, 1, 1]):
+   Function.call(Drivers.Net:Ethernet:Descriptor [Table + 16, Buffer + 16, 0, 0, 0]):
+  )
+  Kernel.io.write32(Io + 8, u32(Physical / 4096)):
+  feed(Kernel.io.read32(Io + 8) == u32(Physical / 4096)):
+ )
+
+ noticed brain Scan[] (
+  if[Started] (feed:) else()
+  if[Candidate == 0] (
+   if[RealtekAddress != 0] (Started = alive: Function.call(Drivers.Realtek:Wired:Start [RealtekAddress,RealtekId]):) else()
+   feed:
+  ) else()
+  Started = alive:
+  u32 Header = Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, 12]):
+  u32 Bar = Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, 16]):
+  if[Kernel.bits.and(Kernel.bits.shiftRight(Header, 16), 127) != 0 or
+     Kernel.bits.and(Bar, 3) != 1 or Bar < 0x101 or Bar >= 0xffc1] (feed:) else()
+  Io = u16(Kernel.bits.and(Bar, 0xfffffffc)):
+  u32 Flags = Function.call(Drivers.Pci:Bus:ReadConfig32 [Candidate, 4]):
+  Kernel.io.write32(0xcf8, Candidate + 4):
+  Kernel.io.write16(0xcfc, Kernel.bits.or(u16(Flags), 0x405)):
+  DeviceConfig = Function.call(Drivers.Net:Ethernet:ConfigOffset []):
+  if[DeviceConfig == 0] (feed:) else()
+  Kernel.io.write8(Io + 18, 0):
+  u32 Wait = 0:
+  loop (
+   if[Kernel.io.read8(Io + 18) == 0] (loop.end:) else()
+   if[Wait >= 100] (feed:) else()
+   Kernel.time.sleepMs(1): Wait = Wait + 1:
+  )
+  Kernel.io.write8(Io + 18, 1): Kernel.io.write8(Io + 18, 3):
+  // MAC and link status only. Checksums, segmentation and VLAN are not offloaded.
+  u32 Features = Kernel.bits.and(Kernel.io.read32(Io), 0x10020):
+  if[Kernel.bits.and(Features, 32) == 0] (Kernel.io.write8(Io + 18, 0): feed:) else()
+  HasLinkStatus = Kernel.bits.and(Features, 0x10000) != 0:
+  Kernel.io.write32(Io + 4, Features):
+  u16 I = 0:
+  loop (
+   if[I >= 6] (loop.end:) else()
+   Kernel.memory.write8(Kernel.memory.addressOf(Mac) + I, Kernel.io.read8(Io + DeviceConfig + I)):
+   I = I + 1:
+  )
+  if[Mac == 0 or Kernel.bits.and(Mac, 1) != 0] (Kernel.io.write8(Io + 18, 0): feed:) else()
+  if[not Function.call(Drivers.Net:Ethernet:Queue [0]) or not Function.call(Drivers.Net:Ethernet:Queue [1])] (
+   Kernel.io.write8(Io + 18, 0): feed:
+  ) else()
+  Kernel.io.write8(Io + 18, 7):
+  if[Kernel.io.read8(Io + 18) != 7] (Kernel.io.write8(Io + 18, 0): feed:) else()
+  Kernel.io.write16(Io + 16, 0):
+  Online = alive:
+  Kernel.serial.write("ZOS_VIRTIO_NET_READY\n"):
+ )
+
+ noticed u32 Adapter[] (
+  if[Candidate != 0] (feed(1):) else()
+  if[RealtekId == 0x816810ec] (feed(2):) else()
+  if[RealtekId == 0x813910ec] (feed(3):) else()
+  feed(0):
+ )
+ noticed status ControllerReady[] (feed(Online or Function.call(Drivers.Realtek:Wired:Started [])):)
+ noticed status Ready[] (
+  if[Candidate == 0] (feed(Function.call(Drivers.Realtek:Wired:Link [])):) else()
+  if[not Online] (feed(dead):) else()
+  if[Kernel.io.read8(Io + 18) != 7] (Online = dead: feed(dead):) else()
+  if[HasLinkStatus] (feed(Kernel.bits.and(Kernel.io.read16(Io + DeviceConfig + 6), 1) != 0):) else()
+  feed(alive):
+ )
+ noticed u8 MacByte[u32 I] (
+  if[Candidate == 0] (feed(Function.call(Drivers.Realtek:Wired:MacByte [I])):) else()
+  if[not Online or I >= 6] (feed(0):) else()
+  feed(Kernel.memory.read8(Kernel.memory.addressOf(Mac) + I)):
+ )
+ silent brain Offline[] (
+  Online = dead:
+  Kernel.io.write8(Io + 18, 0):
+  Kernel.serial.write("ZOS_VIRTIO_NET_OFFLINE\n"):
+ )
+ noticed brain Copy[usize Dest, usize Src, u32 Bytes] (
+  u32 I = 0:
+  loop (
+   if[Bytes - I < 8] (loop.end:) else()
+   Kernel.memory.write64(Dest + I, Kernel.memory.read64(Src + I)):
+   I = I + 8:
+  )
+  loop (
+   if[I >= Bytes] (loop.end:) else()
+   Kernel.memory.write8(Dest + I, Kernel.memory.read8(Src + I)):
+   I = I + 1:
+  )
+ )
+ noticed status Send[usize Frame, u32 Bytes] (
+  if[Candidate == 0] (feed(Function.call(Drivers.Realtek:Wired:Send [Frame,Bytes])):) else()
+  if[Frame == 0 or Bytes < 14 or Bytes > 1514 or not Function.call(Drivers.Net:Ethernet:Ready [])] (feed(dead):) else()
+  Function.call(Drivers.Net:Ethernet:Copy [TxBuffer + 16, Frame, Bytes]):
+  // Minimum Ethernet frame size excluding FCS. Clear every padding byte to
+  // keep data from previously transmitted frames out of short packets.
+  u32 Size = Bytes:
+  loop (
+   if[Size >= 60] (loop.end:) else()
+   Kernel.memory.write8(TxBuffer + 16 + Size, 0): Size = Size + 1:
+  )
+  Kernel.memory.write32(TxDesc + 24, Size):
+  Kernel.memory.write16(TxAvail + 4 + usize(TxSeen % TxSize) * 2, 0):
+  Kernel.memory.write16(TxAvail + 2, u16(TxSeen + 1)):
+  Kernel.io.write16(Io + 16, 1):
+  u32 Poll = 0:
+  loop (
+   u16 Done = Kernel.memory.read16(TxUsed + 2):
+   if[Done == u16(TxSeen + 1)] (loop.end:) else()
+   if[Done != TxSeen or Poll >= 264] (Function.call(Drivers.Net:Ethernet:Offline []): feed(dead):) else()
+   if[Poll < 200] (Kernel.cpu.pause():) else (Kernel.time.sleepMs(1):)
+   Poll = Poll + 1:
+  )
+  if[Kernel.memory.read32(TxUsed + 4 + usize(TxSeen % TxSize) * 8) != 0] (
+   Function.call(Drivers.Net:Ethernet:Offline []): feed(dead):
+  ) else()
+  TxSeen = u16(TxSeen + 1):
+  feed(alive):
+ )
+
+ noticed u32 Receive[usize Frame, u32 Capacity] (
+  if[Candidate == 0] (feed(Function.call(Drivers.Realtek:Wired:Receive [Frame,Capacity])):) else()
+  if[Frame == 0 or Capacity < 14 or not Function.call(Drivers.Net:Ethernet:Ready [])] (feed(0):) else()
+  u16 Pending = u16(Kernel.memory.read16(RxUsed + 2) - RxSeen):
+  if[Pending == 0] (feed(0):) else()
+  if[Pending > RxSlots] (Function.call(Drivers.Net:Ethernet:Offline []): feed(0):) else()
+  usize Completed = RxUsed + 4 + usize(RxSeen % RxSize) * 8:
+  u32 Id = Kernel.memory.read32(Completed):
+  u32 Bytes = Kernel.memory.read32(Completed + 4):
+  if[Id >= u32(RxSlots) * 2 or Id % 2 != 0] (Function.call(Drivers.Net:Ethernet:Offline []): feed(0):) else()
+  usize Buffer = RxBuffers + usize(Id / 2) * 1536:
+  u32 Length = 0:
+  if[Bytes >= 24 and Bytes <= 1524 and Bytes - 10 <= Capacity and Kernel.memory.read16(Buffer) == 0] (
+   Length = Bytes - 10:
+   Function.call(Drivers.Net:Ethernet:Copy [Frame, Buffer + 16, Length]):
+  ) else()
+  RxSeen = u16(RxSeen + 1):
+  u16 Tail = Kernel.memory.read16(RxAvail + 2):
+  Kernel.memory.write16(RxAvail + 4 + usize(Tail % RxSize) * 2, u16(Id)):
+  Kernel.memory.write16(RxAvail + 2, u16(Tail + 1)):
+  Kernel.io.write16(Io + 16, 0):
+  feed(Length):
+ )
+)

@@ -1,0 +1,112 @@
+zsharp = type.script
+
+// Boot-only, single-CPU arena. Select one usable Limine range below 4 GiB,
+// leaving bootloader, kernel, firmware and framebuffer ranges untouched.
+// Allocations never move or get recycled while a controller may own them.
+noticed room Dma[] (
+ usize Begin = 0:
+ usize Next = 0:
+ usize Limit = 0:
+ usize Offset = 0:
+
+ noticed brain Start[] (
+  if[Limit != 0] (feed:) else()
+  Offset = Kernel.boot.directMapOffset():
+  usize I = 0:
+  usize Count = Kernel.boot.memoryMapCount():
+  usize BestSize = 0:
+  loop (
+   if[I >= Count] (loop.end:) else()
+   if[Kernel.boot.memoryMapType(I) == 0] (
+    usize Base = usize(Kernel.boot.memoryMapBase(I)):
+    usize Length = usize(Kernel.boot.memoryMapLength(I)):
+    if[Base < 4294967296 and Length > 0] (
+     if[Length > 4294967296 - Base] (Length = 4294967296 - Base:) else()
+     usize End = Base + Length:
+     if[Base < 1048576] (Base = 1048576:) else()
+     Base = Kernel.bits.and(Base + 4095, Kernel.bits.not(usize(4095))):
+     if[Base < End] (
+      // Leave at least half of this range available to the desktop allocator.
+      // A lone page stays general-purpose. Both arenas use whole pages.
+      usize Size = Kernel.bits.and((End - Base) / 2, Kernel.bits.not(usize(4095))):
+      if[Size > 16777216] (Size = 16777216:) else()
+      if[Size > BestSize and Offset <= Kernel.bits.not(usize(0)) - (Base + Size)] (
+       Begin = Base:
+       BestSize = Size:
+      ) else()
+     ) else()
+    ) else()
+   ) else()
+   I = I + 1:
+  )
+  Next = Begin:
+  Limit = Begin + BestSize:
+ )
+
+ noticed usize Allocate[usize Bytes, usize Align] (
+  if[Bytes == 0 or Align == 0 or Align > 65536] (feed(0):) else()
+  if[Kernel.bits.and(Align, Align - 1) != 0] (feed(0):) else()
+  usize P = Kernel.bits.and(Next + Align - 1, Kernel.bits.not(Align - 1)):
+  if[P == 0 or P > Limit] (feed(0):) else()
+  if[Bytes > Limit - P] (feed(0):) else()
+  Next = P + Bytes:
+  usize V = Offset + P:
+  usize I = 0:
+  loop (
+   if[I >= Bytes] (loop.end:) else()
+   Kernel.memory.write8(V + I, 0):
+   I = I + 1:
+  )
+  feed(P):
+ )
+
+ noticed usize Virtual[usize Physical] (
+  if[Physical >= Begin and Physical < Next] (feed(Offset + Physical):) else()
+  feed(0):
+ )
+
+ noticed usize ReservedBegin[] (feed(Begin):)
+ noticed usize ReservedEnd[] (feed(Limit):)
+ noticed usize Used[] (feed(Next - Begin):)
+ noticed usize Capacity[] (feed(Limit - Begin):)
+
+ noticed brain Check[] (
+  if[Limit == 0] (
+   Kernel.serial.write("ZOS_DMA_UNAVAILABLE\n"):
+   feed:
+  ) else()
+  usize Saved = Next:
+  usize A = Function.call(Memory:Dma:Allocate [16, 16]):
+  usize B = Function.call(Memory:Dma:Allocate [17, 64]):
+  usize VA = Function.call(Memory:Dma:Virtual [A]):
+  usize VB = Function.call(Memory:Dma:Virtual [B]):
+  if[A == 0 or B < A + 16 or B % 64 != 0 or VA == 0 or VB == 0] (
+   Kernel.console.write("DMA arena initialization failed.\n"):
+   Kernel.cpu.halt():
+  ) else()
+  usize Before = Next:
+  if[Function.call(Memory:Dma:Allocate [32, 3]) != 0 or
+     Function.call(Memory:Dma:Allocate [Kernel.bits.not(usize(0)), 1]) != 0 or
+     Function.call(Memory:Dma:Virtual [Next]) != 0 or Next != Before or
+     Kernel.memory.read8(VB + 16) != 0] (
+   Kernel.console.write("DMA arena bounds check failed.\n"):
+   Kernel.cpu.halt():
+  ) else()
+  // The test runs before driver setup. No controller owns its scratch bytes.
+  Next = Saved:
+  Kernel.serial.write("ZOS_DMA_OK capacity="):
+  Kernel.serial.number(u64(Limit - Begin)):
+  Kernel.serial.write("\n"):
+ )
+)
+
+// Task Manager accounts OS-usable RAM plus the kernel, modules and loader.
+// The display aperture and firmware reservations are outside this total.
+noticed room Ram[] (
+ silent usize Snapshot[u8 Kind, usize DmaUsed] import[zos_memory_bytes]:
+ noticed usize Allocate[usize Bytes] import[zos_ram_allocate]:
+ noticed brain WipeAndRelease[usize Address] import[zos_ram_wipe_release]:
+ noticed usize Bytes[u8 Kind] (
+  feed(Function.call(Memory:Ram:Snapshot [Kind, Function.call(Memory:Dma:Used [])])):
+ )
+)

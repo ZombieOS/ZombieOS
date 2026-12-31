@@ -1,0 +1,73 @@
+zsharp = type.script:window
+
+noticed Window Main[] (
+ import ZSharp.Window.*():
+ import zos_colorlab.Actions():
+
+ noticed design Design[] (
+  title: "Color Lab":
+  width: 550px:
+  height: 270px:
+  background: #183E30:
+ )
+
+ noticed text[Header] Swatch[] (
+  content: "Pine / #183E30":
+  width: 490px:
+  height: 40px:
+  locationX: 0px:
+  locationY: 69px:
+  color: #F5FFED:
+ )
+
+ noticed text Hint[] (
+  content: "Choose a swatch to preview its color.":
+  width: 490px:
+  height: 32px:
+  locationX: 0px:
+  locationY: 20px:
+  color: #E0EDD9:
+ )
+
+ noticed button Lime[] (
+  text: "Lime":
+  width: 134px:
+  height: 44px:
+  locationX: -152px:
+  locationY: -58px:
+  buttonColor: #345715:
+  textColor: #F5FFED:
+  Click[
+   left: [Actions:Palette:Lime]:
+   right: []:
+  ]:
+ )
+
+ noticed button Mint[] (
+  text: "Mint":
+  width: 134px:
+  height: 44px:
+  locationX: 0px:
+  locationY: -58px:
+  buttonColor: #14543D:
+  textColor: #F5FFED:
+  Click[
+   left: [Actions:Palette:Mint]:
+   right: []:
+  ]:
+ )
+
+ noticed button Pine[] (
+  text: "Pine":
+  width: 134px:
+  height: 44px:
+  locationX: 152px:
+  locationY: -58px:
+  buttonColor: #183E30:
+  textColor: #F5FFED:
+  Click[
+   left: [Actions:Palette:Pine]:
+   right: []:
+  ]:
+ )
+)

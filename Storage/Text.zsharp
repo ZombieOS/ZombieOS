@@ -1,0 +1,115 @@
+zsharp = type.script
+
+noticed room Ascii[] (
+ // Match the entire, case-insensitive suffix before any display truncation.
+ noticed u8 PackageKind[usize Name, u32 Length] (
+  if[Length > 5] (
+   usize Tail = Name + usize(Length - 5):
+   if[Kernel.memory.read8(Tail) == 46 and Kernel.bits.or(Kernel.memory.read8(Tail + 1), 32) == 122 and
+      Kernel.bits.or(Kernel.memory.read8(Tail + 2), 32) == 97 and Kernel.bits.or(Kernel.memory.read8(Tail + 3), 32) == 112 and
+      Kernel.bits.or(Kernel.memory.read8(Tail + 4), 32) == 112] (feed(1):) else()
+  ) else()
+  if[Length > 6] (
+   usize Tail = Name + usize(Length - 6):
+   if[Kernel.memory.read8(Tail) == 46 and Kernel.bits.or(Kernel.memory.read8(Tail + 1), 32) == 122 and
+      Kernel.bits.or(Kernel.memory.read8(Tail + 2), 32) == 103 and Kernel.bits.or(Kernel.memory.read8(Tail + 3), 32) == 97 and
+      Kernel.bits.or(Kernel.memory.read8(Tail + 4), 32) == 109 and Kernel.bits.or(Kernel.memory.read8(Tail + 5), 32) == 101] (feed(2):) else()
+  ) else()
+  feed(0):
+ )
+ // The kernel text intrinsic takes literals. Dispatch one bounded, sanitized
+ // short-name character at a time into its existing framebuffer font.
+ noticed brain DrawGlyph[u8 Ch, usize X, usize Y, u32 Color, usize Scale] (
+  if[Ch == 32] (feed:) else()
+  if[Ch >= 97 and Ch <= 122] (Ch = Ch - 32:) else()
+  if[Ch >= 48 and Ch <= 57] (Kernel.graphics.number(X, Y, u64(Ch - 48), Color, Scale): feed:) else()
+  if[Ch == 65] (Kernel.graphics.text(X, Y, "A", Color, Scale): feed:) else()
+  if[Ch == 66] (Kernel.graphics.text(X, Y, "B", Color, Scale): feed:) else()
+  if[Ch == 67] (Kernel.graphics.text(X, Y, "C", Color, Scale): feed:) else()
+  if[Ch == 68] (Kernel.graphics.text(X, Y, "D", Color, Scale): feed:) else()
+  if[Ch == 69] (Kernel.graphics.text(X, Y, "E", Color, Scale): feed:) else()
+  if[Ch == 70] (Kernel.graphics.text(X, Y, "F", Color, Scale): feed:) else()
+  if[Ch == 71] (Kernel.graphics.text(X, Y, "G", Color, Scale): feed:) else()
+  if[Ch == 72] (Kernel.graphics.text(X, Y, "H", Color, Scale): feed:) else()
+  if[Ch == 73] (Kernel.graphics.text(X, Y, "I", Color, Scale): feed:) else()
+  if[Ch == 74] (Kernel.graphics.text(X, Y, "J", Color, Scale): feed:) else()
+  if[Ch == 75] (Kernel.graphics.text(X, Y, "K", Color, Scale): feed:) else()
+  if[Ch == 76] (Kernel.graphics.text(X, Y, "L", Color, Scale): feed:) else()
+  if[Ch == 77] (Kernel.graphics.text(X, Y, "M", Color, Scale): feed:) else()
+  if[Ch == 78] (Kernel.graphics.text(X, Y, "N", Color, Scale): feed:) else()
+  if[Ch == 79] (Kernel.graphics.text(X, Y, "O", Color, Scale): feed:) else()
+  if[Ch == 80] (Kernel.graphics.text(X, Y, "P", Color, Scale): feed:) else()
+  if[Ch == 81] (Kernel.graphics.text(X, Y, "Q", Color, Scale): feed:) else()
+  if[Ch == 82] (Kernel.graphics.text(X, Y, "R", Color, Scale): feed:) else()
+  if[Ch == 83] (Kernel.graphics.text(X, Y, "S", Color, Scale): feed:) else()
+  if[Ch == 84] (Kernel.graphics.text(X, Y, "T", Color, Scale): feed:) else()
+  if[Ch == 85] (Kernel.graphics.text(X, Y, "U", Color, Scale): feed:) else()
+  if[Ch == 86] (Kernel.graphics.text(X, Y, "V", Color, Scale): feed:) else()
+  if[Ch == 87] (Kernel.graphics.text(X, Y, "W", Color, Scale): feed:) else()
+  if[Ch == 88] (Kernel.graphics.text(X, Y, "X", Color, Scale): feed:) else()
+  if[Ch == 89] (Kernel.graphics.text(X, Y, "Y", Color, Scale): feed:) else()
+  if[Ch == 90] (Kernel.graphics.text(X, Y, "Z", Color, Scale): feed:) else()
+  if[Ch == 46] (Kernel.graphics.text(X, Y, ".", Color, Scale): feed:) else()
+  if[Ch == 33] (Kernel.graphics.text(X, Y, "!", Color, Scale): feed:) else()
+  if[Ch == 35] (Kernel.graphics.text(X, Y, "#", Color, Scale): feed:) else()
+  if[Ch == 36] (Kernel.graphics.text(X, Y, "$", Color, Scale): feed:) else()
+  if[Ch == 37] (Kernel.graphics.text(X, Y, "%", Color, Scale): feed:) else()
+  if[Ch == 38] (Kernel.graphics.text(X, Y, "&", Color, Scale): feed:) else()
+  if[Ch == 39] (Kernel.graphics.text(X, Y, "'", Color, Scale): feed:) else()
+  if[Ch == 40] (Kernel.graphics.text(X, Y, "(", Color, Scale): feed:) else()
+  if[Ch == 41] (Kernel.graphics.text(X, Y, ")", Color, Scale): feed:) else()
+  if[Ch == 45] (Kernel.graphics.text(X, Y, "-", Color, Scale): feed:) else()
+  if[Ch == 64] (Kernel.graphics.text(X, Y, "@", Color, Scale): feed:) else()
+  if[Ch == 94] (Kernel.graphics.text(X, Y, "^", Color, Scale): feed:) else()
+  if[Ch == 95] (Kernel.graphics.text(X, Y, "_", Color, Scale): feed:) else()
+  if[Ch == 96] (Kernel.graphics.text(X, Y, "`", Color, Scale): feed:) else()
+  if[Ch == 123] (Kernel.graphics.text(X, Y, "{", Color, Scale): feed:) else()
+  if[Ch == 125] (Kernel.graphics.text(X, Y, "}", Color, Scale): feed:) else()
+  if[Ch == 126] (Kernel.graphics.text(X, Y, "~", Color, Scale): feed:) else()
+  if[Ch == 47] (Kernel.graphics.text(X, Y, "/", Color, Scale): feed:) else()
+  if[Ch == 58] (Kernel.graphics.text(X, Y, ":", Color, Scale): feed:) else()
+  if[Ch == 44] (Kernel.graphics.text(X, Y, ",", Color, Scale): feed:) else()
+  if[Ch == 59] (Kernel.graphics.text(X, Y, ";", Color, Scale): feed:) else()
+  if[Ch == 61] (Kernel.graphics.text(X, Y, "=", Color, Scale): feed:) else()
+  if[Ch == 43] (Kernel.graphics.text(X, Y, "+", Color, Scale): feed:) else()
+  if[Ch == 42] (Kernel.graphics.text(X, Y, "*", Color, Scale): feed:) else()
+  if[Ch == 91] (Kernel.graphics.text(X, Y, "[", Color, Scale): feed:) else()
+  if[Ch == 93] (Kernel.graphics.text(X, Y, "]", Color, Scale): feed:) else()
+  if[Ch == 34] (Kernel.graphics.text(X, Y, "\"", Color, Scale): feed:) else()
+  if[Ch == 60] (Kernel.graphics.text(X, Y, "<", Color, Scale): feed:) else()
+  if[Ch == 62] (Kernel.graphics.text(X, Y, ">", Color, Scale): feed:) else()
+  if[Ch == 124] (Kernel.graphics.text(X, Y, "|", Color, Scale): feed:) else()
+  if[Ch == 92] (Kernel.graphics.text(X, Y, "\\", Color, Scale): feed:) else()
+  Kernel.graphics.text(X, Y, "?", Color, Scale):
+ )
+
+ noticed brain Preview[usize Buffer, u32 Bytes, usize X, usize Y, u32 Color, u32 Size, u32 Width, u32 Rows] (
+  if[Width == 0 or Rows == 0] (feed:) else()
+  usize Pen = X:
+  usize Right = X + usize(Width):
+  u32 Row = 0:
+  u32 I = 0:
+  loop (
+   if[I >= Bytes or Row >= Rows] (loop.end:) else()
+   u8 Ch = Kernel.memory.read8(Buffer + usize(I)):
+   I = I + 1:
+   if[Ch == 13 or Ch == 10] (
+    if[Ch == 13 and I < Bytes] (
+     if[Kernel.memory.read8(Buffer + usize(I)) == 10] (I = I + 1:) else()
+    ) else()
+    Row = Row + 1:
+    Pen = X:
+   ) else (
+    if[Ch == 9] (Ch = 32:) else()
+    u32 Advance = Function.call(Font:Ui:Glyph [Ch, Pen, Y + usize(Row * (Size + 6)), Color, Size, Right]):
+    if[Advance == 0] (
+     Row = Row + 1:
+     if[Row >= Rows] (loop.end:) else()
+     Pen = X:
+     Advance = Function.call(Font:Ui:Glyph [Ch, Pen, Y + usize(Row * (Size + 6)), Color, Size, Right]):
+    ) else()
+    Pen = Pen + usize(Advance):
+   )
+  )
+ )
+)

@@ -1,0 +1,765 @@
+zsharp = type.script
+
+// xHCI 1.x primary interrupter in polled mode. All device addresses are
+// physical DMA addresses. Only the CPU's virtual aliases are dereferenced.
+noticed room Host[] (
+ usize Base:
+ usize Span:
+ u32 LastResidual:
+ u32 EventSlot:
+ u32 LastKind:
+ u32 LastSlot:
+ u32 LastEndpoint:
+ u32 LastCode:
+ u32 LastBytes:
+ usize LastPointer:
+ u32 Started:
+ usize Legacy:
+
+ // Device drivers use (controller * 256 + hardware slot) as their slot handle.
+ // USB root ports form a contiguous range, with the preferred controller first.
+ // Each host owns its rings, doorbells and event consumer. Enumeration scratch
+ // and decoded completion fields are shared by this synchronous boot CPU.
+ usize Banks = 0: usize State = 0:
+ usize HostBytes = 160:
+ u32 Active = 0: u32 Hosts = 0: u32 TotalPorts = 0: u32 OnlineHosts = 0:
+ usize OpAt = 0: usize IntrAt = 8: usize BellsAt = 16:
+ usize ContextSizeAt = 24: usize ContextTableAt = 32: usize CmdPhysAt = 40:
+ usize CmdVirtAt = 48: usize EventPhysAt = 56: usize EventVirtAt = 64:
+ usize CommandIndexAt = 72: usize EventIndexAt = 80: usize ProtocolsAt = 88:
+ usize CommandCycleAt = 96: usize EventCycleAt = 100: usize SlotsAt = 104:
+ usize PortsAt = 108: usize ConnectedAt = 112: usize OnlineAt = 116:
+ usize InventoryAt = 120: usize StageAt = 124: usize CommandFailureAt = 128:
+ usize FailureCodeAt = 132: usize ConfigAt = 136: usize PortBaseAt = 140:
+ usize EnumerationPagesAt = 144: usize ReportPageAt = 152:
+ silent brain Use[u32 Index] (
+  Active = Index: State = Banks + usize(Index) * HostBytes:
+ )
+ silent u32 RootHost[u32 Port] (
+  if[Port == 0 or Port > TotalPorts] (feed(0):) else()
+  u32 Index = Hosts:
+  loop (
+   Index = Index - 1:
+   usize Bank = Banks + usize(Index) * HostBytes:
+   u32 First = Kernel.memory.read32(Bank + PortBaseAt):
+   if[Port > First] (Function.call(Drivers.Xhci:Host:Use [Index]): feed(Port - First):) else()
+   if[Index == 0] (loop.end:) else()
+  )
+  feed(0):
+ )
+ silent status UseSlot[u32 Slot] (
+  if[Slot % 256 == 0 or Slot / 256 >= Hosts] (feed(dead):) else()
+  Function.call(Drivers.Xhci:Host:Use [Slot / 256]):
+  feed(Kernel.memory.read32(State + OnlineAt) != 0 and Slot % 256 <= Kernel.memory.read32(State + SlotsAt)):
+ )
+ noticed status SlotReady[u32 Slot] (feed(Function.call(Drivers.Xhci:Host:UseSlot [Slot])):)
+ // A halted host could still own an in-flight transfer. Keep its descriptor,
+ // input context and HID descriptor pages isolated from all other controllers.
+ noticed usize EnumerationPages[u32 Slot,status ForReport] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  usize Field = State + EnumerationPagesAt: usize Bytes = 8192:
+  if[ForReport] (Field = State + ReportPageAt: Bytes = 4096:) else()
+  usize Page = Kernel.memory.read64(Field):
+  if[Page == 0] (
+   Page = Function.call(Memory:Dma:Allocate [Bytes,4096]):
+   Kernel.memory.write64(Field,Page):
+  ) else()
+  feed(Page):
+ )
+ noticed u32 Ready[] (feed(OnlineHosts):)
+ noticed u32 PortCount[] (feed(TotalPorts):)
+ noticed u32 ConnectedCount[] (
+  u32 Count = 0:
+  u32 I = 0:
+  loop (
+   if[I >= Hosts] (feed(Count):) else()
+   Count = Count + Kernel.memory.read32(Banks + usize(I) * HostBytes + ConnectedAt):
+   I = I + 1:
+  )
+  feed(Count):
+ )
+ // Select one PCI function for the whole lockscreen diagnostic. A runtime
+ // stop takes precedence over a command error or a startup failure.
+ noticed u32 DiagnosticHost[] (
+  u32 Best = 0: u32 Priority = 0: u32 I = 0:
+  loop (
+   if[I >= Hosts] (feed(Best):) else()
+   usize Bank = Banks + usize(I) * HostBytes:
+   u32 Stage = Kernel.memory.read32(Bank + StageAt):
+   if[Stage == 8] (feed(I):) else()
+   u32 Rank = 0:
+   if[Kernel.memory.read32(Bank + CommandFailureAt) != 0] (Rank = 3:) else if[Stage != 7 and Stage != 2] (Rank = 2:) else if[Stage == 2 and Kernel.memory.read32(Bank + ConnectedAt) != 0] (Rank = 1:) else()
+   if[Rank > Priority] (Best = I: Priority = Rank:) else()
+   I = I + 1:
+  )
+  feed(Best):
+ )
+ noticed u32 DiagnosticAddress[u32 I] (if[I >= Hosts] (feed(Function.call(Drivers.Pci:Bus:XhciAddress [])):) else() feed(Kernel.memory.read32(Banks + usize(I) * HostBytes + ConfigAt)):)
+ noticed u32 InputStage[u32 I] (if[I >= Hosts] (feed(1):) else() feed(Kernel.memory.read32(Banks + usize(I) * HostBytes + StageAt)):)
+ noticed u32 FailedCommand[u32 I] (if[I >= Hosts] (feed(0):) else() feed(Kernel.memory.read32(Banks + usize(I) * HostBytes + CommandFailureAt)):)
+ noticed u32 FailedCode[u32 I] (if[I >= Hosts] (feed(0):) else() feed(Kernel.memory.read32(Banks + usize(I) * HostBytes + FailureCodeAt)):)
+ noticed u32 InventoryOnly[] (if[Banks == 0] (feed(0):) else() feed(Kernel.memory.read32(Banks + InventoryAt)):)
+ noticed usize ContextBytes[u32 Slot] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  feed(Kernel.memory.read64(State + ContextSizeAt)):
+ )
+ noticed u32 Microframe[u32 Slot] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  feed(Function.call(Drivers.Xhci:Host:LocalMicroframe [])):
+ )
+ noticed u32 RootNumber[u32 Slot,u32 Local] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  feed(Kernel.memory.read32(State + PortBaseAt) + Local):
+ )
+ noticed u32 LocalRoot[u32 Port] (feed(Function.call(Drivers.Xhci:Host:RootHost [Port])):)
+ noticed status RootStopped[u32 Port] (
+  if[Function.call(Drivers.Xhci:Host:RootHost [Port]) == 0] (feed(dead):) else()
+  feed(Kernel.memory.read32(State + StageAt) == 8):
+ )
+ noticed u32 PortSpeed[u32 Port] (
+  u32 Local = Function.call(Drivers.Xhci:Host:RootHost [Port]):
+  if[Local == 0] (feed(0):) else() feed(Function.call(Drivers.Xhci:Host:LocalSpeed [Local])):
+ )
+ noticed status PortChanged[u32 Port] (
+  u32 Local = Function.call(Drivers.Xhci:Host:RootHost [Port]):
+  if[Local == 0] (feed(dead):) else() feed(Function.call(Drivers.Xhci:Host:LocalChanged [Local])):
+ )
+ noticed u32 RefreshPort[u32 Port] (
+  u32 Local = Function.call(Drivers.Xhci:Host:RootHost [Port]):
+  if[Local == 0] (feed(0):) else() feed(Function.call(Drivers.Xhci:Host:LocalRefresh [Local])):
+ )
+ silent brain Add[u32 Config] (
+  if[Config == 0 or Hosts >= 4] (feed:) else()
+  Function.call(Drivers.Xhci:Host:Use [Hosts]):
+  Hosts = Hosts + 1:
+  Kernel.memory.write32(State + ConfigAt,Config):
+  Kernel.memory.write32(State + PortBaseAt,TotalPorts):
+  Function.call(Platform:Machine:Setup [Config]):
+  Function.call(Drivers.Xhci:Host:StartHost []):
+  if[Kernel.memory.read32(State + OnlineAt) != 0 or Kernel.memory.read32(State + InventoryAt) != 0] (
+   TotalPorts = TotalPorts + Kernel.memory.read32(State + PortsAt):
+  ) else()
+ )
+ noticed brain Start[] (
+  if[Started != 0] (feed:) else() Started = 1:
+  u32 Primary = Function.call(Drivers.Pci:Bus:XhciAddress []):
+  if[Primary == 0] (feed:) else()
+  u32 Count = Function.call(Drivers.Pci:Bus:XhciCount []):
+  if[Count > 4] (Count = 4:) else()
+  usize Physical = Function.call(Memory:Dma:Allocate [usize(Count) * HostBytes,8]):
+  if[Physical == 0] (feed:) else()
+  Banks = Function.call(Memory:Dma:Virtual [Physical]):
+  Function.call(Drivers.Xhci:Host:Add [Primary]):
+  u32 I = 0:
+  loop (
+   if[I >= 4 or Hosts >= Count] (loop.end:) else()
+   Function.call(Drivers.Xhci:Host:Add [Function.call(Drivers.Pci:Bus:AdditionalXhci [I])]):
+   I = I + 1:
+  )
+  Function.call(Drivers.Xhci:Host:Use [0]):
+ )
+ noticed brain Poll[] (
+  u32 Previous = Active:
+  u32 Index = 0:
+  loop (
+   if[Index >= Hosts] (loop.end:) else()
+   Function.call(Drivers.Xhci:Host:Use [Index]):
+   Function.call(Drivers.Xhci:Host:PollHost []):
+   Index = Index + 1:
+  )
+  if[Hosts != 0] (Function.call(Drivers.Xhci:Host:Use [Previous]):) else()
+ )
+ noticed u32 EnableSlot[u32 Port] (
+  u32 Local = Function.call(Drivers.Xhci:Host:RootHost [Port]):
+  if[Local == 0] (feed(0):) else()
+  u32 Kind = Function.call(Drivers.Xhci:Host:LocalSlotType [Local]):
+  u32 Slot = Function.call(Drivers.Xhci:Host:LocalCommand [0,0,0x2400 + Kind * 65536]):
+  if[Slot == 0] (feed(0):) else() feed(Active * 256 + Slot):
+ )
+ noticed u32 Command[u32 Slot,usize Physical,u32 StatusWord,u32 Control] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  feed(Function.call(Drivers.Xhci:Host:LocalCommand [Physical,StatusWord,Control + (Slot % 256) * 16777216])):
+ )
+ noticed status SetContext[u32 Slot,usize Physical] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(dead):) else()
+  feed(Function.call(Drivers.Xhci:Host:LocalContext [Slot % 256,Physical])):
+ )
+ noticed brain Doorbell[u32 Slot,u32 Dci] (
+  if[Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (Function.call(Drivers.Xhci:Host:LocalDoorbell [Slot % 256,Dci]):) else()
+ )
+ noticed u32 WaitTransfer[u32 Slot,u32 Dci,usize Ring,usize Physical,usize ControlData] (
+  if[not Function.call(Drivers.Xhci:Host:UseSlot [Slot])] (feed(0):) else()
+  feed(Function.call(Drivers.Xhci:Host:LocalWait [Slot % 256,Dci,Ring,Physical,ControlData])):
+ )
+
+ silent u32 LocalSlotType[u32 Port] (
+  usize Protocols = Kernel.memory.read64(State + ProtocolsAt):
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+
+  if[Protocols == 0 or Port == 0 or Port > Ports] (feed(0):) else()
+  feed(u32(Kernel.memory.read8(Protocols + usize(Port) * 2 + 1))):
+ )
+
+ silent u32 LocalMicroframe[] (
+  usize Intr = Kernel.memory.read64(State + IntrAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0] (feed(0):) else()
+  feed(Kernel.bits.and(Kernel.memory.read32(Intr - 0x20),0x3fff)):
+ )
+ noticed u32 Residual[] (feed(LastResidual):)
+
+ silent status Fits[usize Offset, usize Bytes] (
+  if[Offset > Span] (feed(dead):) else()
+  feed(Bytes <= Span - Offset):
+ )
+
+ // Some controllers accept only 32-bit MMIO operations on 64-bit registers.
+ silent brain Register64[usize At, usize Value] (
+  Kernel.memory.write32(At, u32(Value)):
+  Kernel.memory.write32(At + 4, u32(Kernel.bits.shiftRight(Value, 32))):
+ )
+
+ silent status WaitBits[usize At, u32 Mask, u32 Expected, u32 TimeoutMs] (
+  u32 Elapsed = 0:
+  loop (
+   u32 Value = Kernel.memory.read32(At):
+   if[Value == 0xffffffff] (feed(dead):) else()
+   if[Kernel.bits.and(Value, Mask) == Expected] (feed(alive):) else()
+   if[Elapsed >= TimeoutMs] (feed(dead):) else()
+   Kernel.time.sleepMs(1):
+   Elapsed = Elapsed + 1:
+  )
+  feed(dead):
+ )
+
+ // Validate the entire extended capability list before asking for ownership.
+ silent status ReadCapabilities[] (
+  usize Protocols = 0:
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+
+  usize Table = Function.call(Memory:Dma:Allocate [(usize(Ports) + 1) * 2, 8]):
+  if[Table == 0] (feed(dead):) else()
+  Protocols = Function.call(Memory:Dma:Virtual [Table]): Kernel.memory.write64(State + ProtocolsAt,Protocols):
+  usize Offset = usize(Kernel.bits.shiftRight(Kernel.memory.read32(Base + 0x10), 16)) * 4:
+  u32 Seen = 0:
+  loop (
+   if[Offset == 0] (feed(alive):) else()
+   if[Offset < 0x20 or Seen >= 256 or not Function.call(Drivers.Xhci:Host:Fits [Offset, 4])] (feed(dead):) else()
+   u32 Header = Kernel.memory.read32(Base + Offset):
+   if[Header == 0xffffffff] (feed(dead):) else()
+   u32 Id = Kernel.bits.and(Header, 255):
+   usize Next = usize(Kernel.bits.and(Kernel.bits.shiftRight(Header, 8), 255)) * 4:
+   if[Id == 1] (
+    if[Legacy != 0 or (Next != 0 and Next < 8) or not Function.call(Drivers.Xhci:Host:Fits [Offset, 8])] (feed(dead):) else()
+    Legacy = Base + Offset:
+   ) else if[Id == 2] (
+    if[(Next != 0 and Next < 16) or not Function.call(Drivers.Xhci:Host:Fits [Offset, 16])] (feed(dead):) else()
+    u32 Major = Kernel.bits.shiftRight(Header, 24):
+    if[Kernel.memory.read32(Base + Offset + 4) == 0x20425355 and (Major == 2 or Major == 3)] (
+     u32 Range = Kernel.memory.read32(Base + Offset + 8):
+     u32 First = Kernel.bits.and(Range, 255):
+     u32 Count = Kernel.bits.and(Kernel.bits.shiftRight(Range, 8), 255):
+     if[Count != 0 and (First == 0 or First + Count - 1 > Ports)] (feed(dead):) else()
+     u8 Type = u8(Kernel.bits.and(Kernel.memory.read32(Base + Offset + 12), 31)):
+     u32 Port = First:
+     loop (
+      if[Port >= First + Count] (loop.end:) else()
+      usize Entry = Protocols + usize(Port) * 2:
+      if[Kernel.memory.read8(Entry) != 0] (feed(dead):) else()
+      Kernel.memory.write8(Entry, u8(Major)):
+      Kernel.memory.write8(Entry + 1, Type):
+      Port = Port + 1:
+     )
+    ) else()
+   ) else()
+   if[Next == 0] (feed(alive):) else()
+   Offset = Offset + Next:
+   Seen = Seen + 1:
+  )
+  feed(dead):
+ )
+
+ silent status FirmwareReleased[] (
+  if[Legacy == 0] (feed(alive):) else()
+  u8 Owner = Kernel.memory.read8(Legacy + 3):
+  Kernel.memory.write8(Legacy + 3, Kernel.bits.or(Owner, u8(1))):
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Legacy, 0x01010000, 0x01000000, 2000])] (
+   Kernel.serial.write("XHCI_FIRMWARE_OWNED\n"):
+   feed(dead):
+  ) else()
+  u32 Control = Kernel.memory.read32(Legacy + 4):
+  if[Control == 0xffffffff] (feed(dead):) else()
+  // Mask legacy SMI enables and acknowledge pending write-one-to-clear events.
+  Kernel.memory.write32(Legacy + 4, Kernel.bits.and(Control, 0xffff1fee)):
+  feed(alive):
+ )
+
+ silent brain StopAfterFailure[] (
+  usize Op = Kernel.memory.read64(State + OpAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+  u32 Config = Kernel.memory.read32(State + ConfigAt):
+
+  if[Online != 0] (OnlineHosts = OnlineHosts - 1:) else()
+  Kernel.memory.write32(State + StageAt,8):
+  Kernel.memory.write32(State + OnlineAt,0):
+  Kernel.memory.write32(State + ConnectedAt,0):
+  Kernel.memory.write32(Op, 0):
+  status Stopped = Function.call(Drivers.Xhci:Host:WaitBits [Op + 4, 1, 1, 100]):
+  if[not Stopped] (Kernel.serial.write("XHCI_HALT_FAILED\n"):) else()
+  status Disabled = Function.call(Platform:Machine:BusMaster [Config,dead]):
+  // Even after a halt, the boot DMA arena retains every published region.
+ )
+
+ silent status PrepareRings[] (
+  usize Op = Kernel.memory.read64(State + OpAt):
+  usize Intr = Kernel.memory.read64(State + IntrAt):
+  usize ContextTable = 0:
+  usize CmdPhys = 0:
+  usize CmdVirt = 0:
+  usize EventPhys = 0:
+  usize EventVirt = 0:
+  u32 Slots = Kernel.memory.read32(State + SlotsAt):
+  u32 Config = Kernel.memory.read32(State + ConfigAt):
+
+  // This profile requires a controller able to use 4 KiB pages. Allocations
+  // are zeroed and constrained below 4 GiB by the allocator for AC64=0.
+  if[Kernel.bits.and(Kernel.memory.read32(Op + 8), 1) == 0] (feed(dead):) else()
+  u32 Params = Kernel.memory.read32(Base + 8):
+  u32 Scratch = Kernel.bits.shiftLeft(Kernel.bits.and(Kernel.bits.shiftRight(Params, 21), 31), 5) + Kernel.bits.shiftRight(Params, 27):
+  usize Dcbaa = Function.call(Memory:Dma:Allocate [(usize(Slots) + 1) * 8, 64]):
+  CmdPhys = Function.call(Memory:Dma:Allocate [4096, 4096]): Kernel.memory.write64(State + CmdPhysAt,CmdPhys):
+  EventPhys = Function.call(Memory:Dma:Allocate [4096, 4096]): Kernel.memory.write64(State + EventPhysAt,EventPhys):
+  usize Erst = Function.call(Memory:Dma:Allocate [64, 64]):
+  if[Dcbaa == 0 or CmdPhys == 0 or EventPhys == 0 or Erst == 0] (feed(dead):) else()
+  ContextTable = Function.call(Memory:Dma:Virtual [Dcbaa]): Kernel.memory.write64(State + ContextTableAt,ContextTable):
+  CmdVirt = Function.call(Memory:Dma:Virtual [CmdPhys]): Kernel.memory.write64(State + CmdVirtAt,CmdVirt):
+  EventVirt = Function.call(Memory:Dma:Virtual [EventPhys]): Kernel.memory.write64(State + EventVirtAt,EventVirt):
+  usize ErstVirt = Function.call(Memory:Dma:Virtual [Erst]):
+  if[Scratch > 0] (
+   usize ArrayPhys = Function.call(Memory:Dma:Allocate [usize(Scratch) * 8, 64]):
+   if[ArrayPhys == 0] (feed(dead):) else()
+   usize ArrayVirt = Function.call(Memory:Dma:Virtual [ArrayPhys]):
+   usize N = 0:
+   loop (
+    if[N >= usize(Scratch)] (loop.end:) else()
+    usize Page = Function.call(Memory:Dma:Allocate [4096, 4096]):
+    if[Page == 0] (feed(dead):) else()
+    Kernel.memory.write64(ArrayVirt + N * 8, Page):
+    N = N + 1:
+   )
+   Kernel.memory.write64(ContextTable, ArrayPhys):
+  ) else()
+  Kernel.memory.write64(ErstVirt, EventPhys):
+  Kernel.memory.write32(ErstVirt + 8, 256):
+  // The final command TRB links back to the start; the producer publishes
+  // its cycle and toggle-cycle bits when publishing the last command.
+  Kernel.memory.write64(CmdVirt + 4080, CmdPhys):
+  if[not Function.call(Platform:Machine:BusMaster [Config,alive])] (feed(dead):) else()
+  Function.call(Drivers.Xhci:Host:Register64 [Op + 0x30, Dcbaa]):
+  Function.call(Drivers.Xhci:Host:Register64 [Op + 0x18, CmdPhys + 1]):
+  Kernel.memory.write32(Op + 0x38, Slots):
+  Kernel.memory.write32(Intr + 8, 1):
+  Function.call(Drivers.Xhci:Host:Register64 [Intr + 0x18, EventPhys]):
+  Function.call(Drivers.Xhci:Host:Register64 [Intr + 0x10, Erst]):
+  feed(alive):
+ )
+
+ silent usize PortAddress[u32 Port] (
+  usize Op = Kernel.memory.read64(State + OpAt):
+
+  feed(Op + 0x400 + usize(Port - 1) * 16):
+ )
+
+ silent u32 LocalSpeed[u32 Port] (
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Port == 0 or Port > Ports] (feed(0):) else()
+  u32 Value = Kernel.memory.read32(Function.call(Drivers.Xhci:Host:PortAddress [Port])):
+  if[Kernel.bits.and(Value, 0x13) != 3] (feed(0):) else()
+  feed(Kernel.bits.and(Kernel.bits.shiftRight(Value, 10), 15)):
+ )
+
+ silent status LocalChanged[u32 Port] (
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Port == 0 or Port > Ports] (feed(dead):) else()
+  usize At = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+  feed(Kernel.bits.and(Kernel.memory.read32(At), 0x20000) != 0):
+ )
+
+ silent brain RefreshCount[] (
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+  u32 Connected = 0:
+
+  u32 Port = 1:
+  loop (
+   if[Port > Ports] (loop.end:) else()
+   usize At = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+   if[Kernel.bits.and(Kernel.memory.read32(At), 1) != 0] (Connected = Connected + 1:) else()
+   Port = Port + 1:
+  )
+  Kernel.memory.write32(State + ConnectedAt,Connected):
+ )
+
+ silent u32 LocalRefresh[u32 Port] (
+  usize Protocols = Kernel.memory.read64(State + ProtocolsAt):
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Port == 0 or Port > Ports] (feed(0):) else()
+  usize At = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+  u32 Value = Kernel.memory.read32(At):
+  if[Value == 0xffffffff] (feed(0):) else()
+  u8 Protocol = Kernel.memory.read8(Protocols + usize(Port) * 2):
+  if[Protocol == 2 and Kernel.bits.and(Value, 0x20001) == 0x20001] (
+   Kernel.time.sleepMs(100):
+   Value = Kernel.memory.read32(At):
+   if[Value == 0xffffffff] (feed(0):) else()
+  ) else()
+  // Clear the initial change before reset. Preserve PP, PIC and wake bits,
+  // never echo PED. A newer connect change during reset remains pending.
+  u32 Writable = Kernel.bits.and(Value, 0x0e00c200):
+  Kernel.memory.write32(At, Kernel.bits.and(Value, 0x0efec200)):
+  // An enabled USB2 device can still be at its previous firmware address.
+  if[Kernel.bits.and(Value, 1) != 0 and (Protocol == 2 or Kernel.bits.and(Value, 2) == 0)] (
+   u32 Reset = 0x10:
+   u32 Link = Kernel.bits.and(Kernel.bits.shiftRight(Value, 5), 15):
+   if[Protocol == 3 and (Link == 6 or Link == 10)] (Reset = 0x80000000:) else()
+   Kernel.memory.write32(At, Kernel.bits.or(Writable, Reset)):
+   status Enabled = Function.call(Drivers.Xhci:Host:WaitBits [At, 0x13, 3, 250]):
+   if[Enabled and Protocol == 2] (Kernel.time.sleepMs(10):) else()
+   if[not Enabled] (
+    Kernel.serial.write("XHCI_PORT_RESET_FAILED port="):
+    Kernel.serial.number(Port):
+    Kernel.serial.write("\n"):
+   ) else()
+   Value = Kernel.memory.read32(At):
+   Kernel.memory.write32(At, Kernel.bits.and(Value, 0x0efcc200)):
+  ) else()
+  Function.call(Drivers.Xhci:Host:RefreshCount []):
+  feed(Function.call(Drivers.Xhci:Host:LocalSpeed [Port])):
+ )
+
+ silent brain PreparePorts[] (
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+
+  u32 Port = 1:
+  if[Kernel.bits.and(Kernel.memory.read32(Base + 0x10), 8) != 0] (
+   status Switched = dead:
+   loop (
+    if[Port > Ports] (loop.end:) else()
+    usize PowerAt = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+    u32 State = Kernel.memory.read32(PowerAt):
+    if[Kernel.bits.and(State, 0x208) == 0] (
+     Kernel.memory.write32(PowerAt, Kernel.bits.or(Kernel.bits.and(State, 0x0e00c000), 0x200)):
+     Switched = alive:
+    ) else()
+    Port = Port + 1:
+   )
+   if[Switched] (Kernel.time.sleepMs(100):) else()
+  ) else()
+  Port = 1:
+  loop (
+   if[Port > Ports] (loop.end:) else()
+   usize At = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+   u32 Value = Kernel.memory.read32(At):
+   if[Kernel.bits.and(Value, 0x20001) != 0] (
+    u32 Speed = Function.call(Drivers.Xhci:Host:LocalRefresh [Port]):
+   ) else()
+   Port = Port + 1:
+  )
+ )
+
+ // DMA-isolated machines remain available for passive inventory.
+ silent brain SamplePorts[] (
+  u32 Ports = Kernel.memory.read32(State + PortsAt):
+
+  Function.call(Drivers.Xhci:Host:RefreshCount []):
+  u32 Port = 1:
+  loop (
+   if[Port > Ports] (loop.end:) else()
+   usize At = Function.call(Drivers.Xhci:Host:PortAddress [Port]):
+   u32 Value = Kernel.memory.read32(At):
+   Kernel.serial.write("XHCI_PASSIVE_PORT port="): Kernel.serial.number(Port):
+   Kernel.serial.write(" power="): Kernel.serial.number(Kernel.bits.and(Kernel.bits.shiftRight(Value, 9), 1)):
+   Kernel.serial.write(" connected="): Kernel.serial.number(Kernel.bits.and(Value, 1)):
+   Kernel.serial.write(" link="): Kernel.serial.number(Kernel.bits.and(Kernel.bits.shiftRight(Value, 5), 15)):
+   Kernel.serial.write(" speed="): Kernel.serial.number(Kernel.bits.and(Kernel.bits.shiftRight(Value, 10), 15)):
+   Kernel.serial.write("\n"):
+   Port = Port + 1:
+  )
+ )
+
+ silent brain StartHost[] (
+  usize Op = 0:
+  u32 Slots = 0:
+  u32 Ports = 0:
+  u32 Config = Kernel.memory.read32(State + ConfigAt):
+
+  Legacy = 0:
+  Kernel.memory.write32(State + StageAt,1):
+  Kernel.memory.write32(State + CommandCycleAt,1): Kernel.memory.write32(State + EventCycleAt,1):
+  Base = Function.call(Platform:Machine:XhciMmio []):
+  Span = Function.call(Platform:Machine:XhciSpan []):
+  if[Base == 0 or Span < 0x20] (feed:) else()
+  Kernel.memory.write32(State + StageAt,3):
+  u32 Header = Kernel.memory.read32(Base):
+  usize Len = Kernel.bits.and(Header, 255):
+  u16 Version = u16(Kernel.bits.shiftRight(Header, 16)):
+  if[Len < 0x20 or Kernel.bits.and(Len, 3) != 0 or Version < 0x0090 or Version >= 0x0200] (feed:) else()
+  u32 Params = Kernel.memory.read32(Base + 4):
+  Ports = Kernel.bits.shiftRight(Params, 24): Kernel.memory.write32(State + PortsAt,Ports):
+  Slots = Kernel.bits.and(Params, 255): Kernel.memory.write32(State + SlotsAt,Slots):
+  if[Ports == 0 or Slots == 0 or Kernel.bits.and(Kernel.bits.shiftRight(Params, 8), 2047) == 0] (feed:) else()
+  if[not Function.call(Drivers.Xhci:Host:Fits [Len, 0x400 + usize(Ports) * 16])] (feed:) else()
+  Op = Base + Len: Kernel.memory.write64(State + OpAt,Op):
+  if[Function.call(Platform:Machine:InventoryOnly [])] (
+   Kernel.memory.write32(State + StageAt,2):
+   Kernel.memory.write32(State + InventoryAt,1):
+   Function.call(Drivers.Xhci:Host:SamplePorts []):
+   feed:
+  ) else()
+  usize RunOffset = Kernel.bits.and(Kernel.memory.read32(Base + 0x18), 0xffffffe0):
+  usize BellOffset = Kernel.bits.and(Kernel.memory.read32(Base + 0x14), 0xfffffffc):
+  if[RunOffset < Len or not Function.call(Drivers.Xhci:Host:Fits [RunOffset, 0x40])] (feed:) else()
+  if[BellOffset < Len or not Function.call(Drivers.Xhci:Host:Fits [BellOffset, (usize(Slots) + 1) * 4])] (feed:) else()
+  Kernel.memory.write64(State + IntrAt,Base + RunOffset + 0x20):
+  Kernel.memory.write64(State + BellsAt,Base + BellOffset):
+  Kernel.memory.write64(State + ContextSizeAt,32):
+  if[Kernel.bits.and(Kernel.memory.read32(Base + 0x10), 4) != 0] (Kernel.memory.write64(State + ContextSizeAt,64):) else()
+  if[not Function.call(Drivers.Xhci:Host:ReadCapabilities [])] (feed:) else()
+  Kernel.memory.write32(State + StageAt,4):
+  if[not Function.call(Drivers.Xhci:Host:FirmwareReleased [])] (feed:) else()
+  Kernel.memory.write32(State + StageAt,5):
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Op + 4, 0x800, 0, 1000])] (feed:) else()
+  Kernel.memory.write32(Op, 0):
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Op + 4, 1, 1, 100])] (feed:) else()
+  if[not Function.call(Platform:Machine:BusMaster [Config,dead])] (Kernel.memory.write32(State + StageAt,6): feed:) else()
+  Kernel.memory.write32(Op, 2):
+  if[Function.call(Platform:Machine:IsIntel [])] (Kernel.time.sleepMs(1):) else()
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Op, 2, 0, 1000])] (feed:) else()
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Op + 4, 0x800, 0, 1000])] (feed:) else()
+  Kernel.memory.write32(State + StageAt,6):
+  if[not Function.call(Drivers.Xhci:Host:PrepareRings [])] (feed:) else()
+  Kernel.memory.write32(Op, 1):
+  if[not Function.call(Drivers.Xhci:Host:WaitBits [Op + 4, 1, 0, 100])] (
+   Function.call(Drivers.Xhci:Host:StopAfterFailure []):
+   Kernel.memory.write32(State + StageAt,5):
+   feed:
+  ) else()
+  Kernel.memory.write32(State + StageAt,7):
+  OnlineHosts = OnlineHosts + 1:
+  Kernel.memory.write32(State + OnlineAt,1):
+  Function.call(Drivers.Xhci:Host:PreparePorts []):
+  Kernel.serial.write("XHCI_READY ports="):
+  Kernel.serial.number(Ports):
+  Kernel.serial.write(" connected="):
+  Kernel.serial.number(Kernel.memory.read32(State + ConnectedAt)):
+  Kernel.serial.write("\n"):
+ )
+
+ silent status LocalContext[u32 Slot, usize Physical] (
+  usize ContextTable = Kernel.memory.read64(State + ContextTableAt):
+  u32 Slots = Kernel.memory.read32(State + SlotsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Slot == 0 or Slot > Slots or Kernel.bits.and(Physical, 63) != 0] (feed(dead):) else()
+  Kernel.memory.write64(ContextTable + usize(Slot) * 8, Physical):
+  feed(alive):
+ )
+
+ silent brain LocalDoorbell[u32 Slot, u32 Dci] (
+  usize Bells = Kernel.memory.read64(State + BellsAt):
+  u32 Slots = Kernel.memory.read32(State + SlotsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Slot == 0 or Slot > Slots or Dci == 0 or Dci > 31] (feed:) else()
+  Kernel.memory.write32(Bells + usize(Slot) * 4, Dci):
+ )
+
+ // Consume only after the device publishes its cycle bit. x86 orders these
+ // volatile descriptor loads before the subsequent uncached ERDP update.
+ silent status Pop[] (
+  usize Intr = Kernel.memory.read64(State + IntrAt):
+  usize EventPhys = Kernel.memory.read64(State + EventPhysAt):
+  usize EventVirt = Kernel.memory.read64(State + EventVirtAt):
+  usize EventIndex = Kernel.memory.read64(State + EventIndexAt):
+  u32 EventCycle = Kernel.memory.read32(State + EventCycleAt):
+
+  usize At = EventVirt + EventIndex * 16:
+  u32 Flags = Kernel.memory.read32(At + 12):
+  if[Kernel.bits.and(Flags, 1) != EventCycle] (feed(dead):) else()
+  LastPointer = Kernel.memory.read64(At):
+  u32 Result = Kernel.memory.read32(At + 8):
+  LastCode = Kernel.bits.shiftRight(Result, 24):
+  LastBytes = Kernel.bits.and(Result, 0xffffff):
+  LastKind = Kernel.bits.and(Kernel.bits.shiftRight(Flags, 10), 63):
+  LastSlot = Kernel.bits.shiftRight(Flags, 24):
+  LastEndpoint = Kernel.bits.and(Kernel.bits.shiftRight(Flags, 16), 31):
+  EventIndex = EventIndex + 1: Kernel.memory.write64(State + EventIndexAt,EventIndex):
+  if[EventIndex == 256] (
+   EventIndex = 0: Kernel.memory.write64(State + EventIndexAt,EventIndex):
+   EventCycle = Kernel.bits.xor(EventCycle, 1): Kernel.memory.write32(State + EventCycleAt,EventCycle):
+  ) else()
+  Function.call(Drivers.Xhci:Host:Register64 [Intr + 0x18, EventPhys + EventIndex * 16 + 8]):
+  feed(alive):
+ )
+
+ silent brain DispatchOther[] (
+  u32 Previous = Active:
+  if[LastKind == 32] (
+   u32 DeviceSlot = Active * 256 + LastSlot:
+   status Handled = Function.call(Drivers.Hid:Keyboard:OnTransfer [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):
+   if[not Handled] (Handled = Function.call(Drivers.UsbNet:Tether:Completion [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):) else()
+   if[not Handled] (Handled = Function.call(Drivers.UsbWifi:Adapter:Completion [DeviceSlot,LastEndpoint,LastPointer,LastCode,LastBytes]):) else()
+   if[not Handled] (Handled = Function.call(Drivers.Bluetooth:Radio:Completion [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):) else()
+   if[not Handled] (Handled = Function.call(Drivers.BtAcl:Media:Completion [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):) else()
+   if[not Handled] (Handled = Function.call(Drivers.Audio:Microphone:Completion [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):) else()
+   if[not Handled] (Handled = Function.call(Drivers.Video:Stream:Completion [DeviceSlot,LastEndpoint,LastPointer,LastCode,LastBytes]):) else()
+   if[not Handled] (Function.call(Drivers.Audio:Speaker:Completion [DeviceSlot, LastEndpoint, LastPointer, LastCode, LastBytes]):) else()
+  ) else()
+  Function.call(Drivers.Xhci:Host:Use [Previous]):
+ )
+
+ // Called only between blocking commands/transfers. HID is asynchronous:
+ // forward its completion while idle as well as during a storage command.
+ silent brain PollHost[] (
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0] (feed:) else()
+  u32 Consumed = 0:
+  loop (
+   if[Consumed >= 32] (loop.end:) else()
+   if[not Function.call(Drivers.Xhci:Host:Pop [])] (loop.end:) else()
+   Function.call(Drivers.Xhci:Host:DispatchOther []):
+   Consumed = Consumed + 1:
+  )
+ )
+
+ // Only one synchronous operation may be outstanding. A separate HID input
+ // transfer may complete on the same interrupter during any such operation.
+ silent u32 WaitEvent[u32 Kind, u32 Slot, u32 Dci, usize Physical, usize ControlData] (
+  usize Op = Kernel.memory.read64(State + OpAt):
+
+  u32 Elapsed = 0:
+  u32 Consumed = 0:
+  u32 DataResidual = 0:
+  LastResidual = 0:
+  EventSlot = 0:
+  loop (
+   if[Consumed >= 1024 or Elapsed >= 1000] (
+    if[Kind == 32 and Kernel.bits.and(Kernel.memory.read32(Op + 4), 0x1005) == 0] (
+     // The transfer is still owned by hardware. The caller must stop its
+     // endpoint before returning the buffer to another device.
+     feed(256):
+    ) else()
+    Function.call(Drivers.Xhci:Host:StopAfterFailure []):
+    Kernel.serial.write("XHCI_EVENT_TIMEOUT\n"):
+    feed(0):
+   ) else()
+   if[not Function.call(Drivers.Xhci:Host:Pop [])] (
+    if[Kernel.bits.and(Kernel.memory.read32(Op + 4), 0x1005) != 0] (
+     Function.call(Drivers.Xhci:Host:StopAfterFailure []):
+     Kernel.serial.write("XHCI_CONTROLLER_HALTED\n"):
+     feed(0):
+    ) else()
+    Kernel.time.sleepMs(1):
+    Elapsed = Elapsed + 1:
+   ) else(
+    Consumed = Consumed + 1:
+    if[LastKind == Kind] (
+     if[Kind == 33 and LastPointer == Physical] (
+      EventSlot = LastSlot:
+      feed(LastCode):
+     ) else()
+     if[Kind == 32 and LastSlot == Slot and LastEndpoint == Dci] (
+      // A short control IN generates an ISP event for the data TRB, followed
+      // by a separate status-stage completion with no data length of its own.
+      if[ControlData != 0 and LastPointer == ControlData and LastCode == 13] (
+       DataResidual = LastBytes:
+      ) else if[LastPointer == Physical or (LastCode != 1 and LastCode != 13)] (
+       LastResidual = LastBytes:
+       if[ControlData != 0 and LastPointer == Physical and LastCode == 1] (LastResidual = DataResidual:) else()
+       feed(LastCode):
+      ) else()
+     ) else()
+    ) else()
+    Function.call(Drivers.Xhci:Host:DispatchOther []):
+   )
+  )
+  feed(0):
+ )
+
+ silent u32 LocalCommand[usize Physical, u32 StatusWord, u32 Control] (
+  usize Bells = Kernel.memory.read64(State + BellsAt):
+  usize CmdPhys = Kernel.memory.read64(State + CmdPhysAt):
+  usize CmdVirt = Kernel.memory.read64(State + CmdVirtAt):
+  usize CommandIndex = Kernel.memory.read64(State + CommandIndexAt):
+  u32 CommandCycle = Kernel.memory.read32(State + CommandCycleAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0] (feed(0):) else()
+  usize At = CmdVirt + CommandIndex * 16:
+  usize Submitted = CmdPhys + CommandIndex * 16:
+  Kernel.memory.write64(At, Physical):
+  Kernel.memory.write32(At + 8, StatusWord):
+  if[CommandIndex == 254] (
+   Kernel.memory.write32(CmdVirt + 4092, Kernel.bits.or(u32(0x1802), CommandCycle)):
+  ) else()
+  Kernel.memory.write32(At + 12, Kernel.bits.or(Kernel.bits.and(Control, 0xfffffffe), CommandCycle)):
+  CommandIndex = CommandIndex + 1: Kernel.memory.write64(State + CommandIndexAt,CommandIndex):
+  if[CommandIndex == 255] (
+   CommandIndex = 0: Kernel.memory.write64(State + CommandIndexAt,CommandIndex):
+   CommandCycle = Kernel.bits.xor(CommandCycle, 1): Kernel.memory.write32(State + CommandCycleAt,CommandCycle):
+  ) else()
+  Kernel.memory.write32(Bells, 0):
+  u32 Code = Function.call(Drivers.Xhci:Host:WaitEvent [33, 0, 0, Submitted, 0]):
+  if[Code != 1] (
+   Kernel.memory.write32(State + CommandFailureAt,Kernel.bits.and(Kernel.bits.shiftRight(Control, 10), 63)):
+   Kernel.memory.write32(State + FailureCodeAt,Code):
+   Kernel.serial.write("XHCI_COMMAND_FAILED code="):
+   Kernel.serial.number(Code):
+   Kernel.serial.write("\n"):
+   feed(0):
+  ) else()
+  feed(EventSlot):
+ )
+
+ silent u32 LocalWait[u32 Slot, u32 Dci, usize Ring, usize Physical, usize ControlData] (
+  usize ContextSize = Kernel.memory.read64(State + ContextSizeAt):
+  usize ContextTable = Kernel.memory.read64(State + ContextTableAt):
+  u32 Slots = Kernel.memory.read32(State + SlotsAt):
+  u32 Online = Kernel.memory.read32(State + OnlineAt):
+
+  if[Online == 0 or Slot == 0 or Slot > Slots or Dci == 0 or Dci > 31] (feed(0):) else()
+  u32 Code = Function.call(Drivers.Xhci:Host:WaitEvent [32, Slot, Dci, Physical, ControlData]):
+  if[Code != 256] (feed(Code):) else()
+  Kernel.serial.write("XHCI_TRANSFER_TIMEOUT slot="): Kernel.serial.number(Slot):
+  Kernel.serial.write(" endpoint="): Kernel.serial.number(Dci): Kernel.serial.write("\n"):
+  u32 Flags = Slot * 16777216 + Dci * 65536:
+  if[Function.call(Drivers.Xhci:Host:LocalCommand [0, 0, Flags + 0x3c00]) == 0] (
+   if[Kernel.memory.read32(State + OnlineAt) == 0] (feed(0):) else()
+   // A halt, stop or disconnect may have raced the Stop Endpoint command.
+   usize Context = Function.call(Memory:Dma:Virtual [usize(Kernel.memory.read64(ContextTable + usize(Slot) * 8))]):
+   if[Context == 0] (Function.call(Drivers.Xhci:Host:StopAfterFailure []): feed(0):) else()
+   u32 State = Kernel.bits.and(Kernel.memory.read32(Context + usize(Dci) * ContextSize), 7):
+   if[State == 0] (feed(0):) else()
+   if[State == 2] (
+    if[Function.call(Drivers.Usb:Queue:ResumeHalted [Active * 256 + Slot,Dci,Ring])] (feed(256):) else()
+    feed(0):
+   ) else()
+   if[State != 3] (
+    // A still-running endpoint might DMA into shared scratch. A controller
+    // halt is the last resort when local cancellation cannot quiesce it.
+    Function.call(Drivers.Xhci:Host:StopAfterFailure []): feed(0):
+   ) else()
+  ) else()
+  // Skip all stages of the canceled TD. Its completion must never be
+  // mistaken for the next control request after a slow peripheral recovers.
+  if[not Function.call(Drivers.Usb:Queue:SetDequeue [Active * 256 + Slot,Dci,Ring])] (feed(0):) else()
+  feed(256):
+ )
+)

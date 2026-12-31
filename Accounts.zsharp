@@ -1,0 +1,166 @@
+zsharp = type.script
+
+// Installed guests keep their accent and optional Classic radio bonds in two
+// checksummed settings sectors. Bytes 32..507 were reserved in guest v1.
+// Legacy account sectors are read for the accent and never written by guests.
+noticed room Store[] (
+ usize Buffers = 0:
+ usize Table = 0:
+ u32 Theme = 0:
+ u32 Drive = 0: u32 Current = 0: u64 First = 0: u64 Generation = 0:
+ status DiskBound = dead: status CanSave = dead:
+ u32 SavedMask = 0:
+
+ noticed u32 Preference[] (feed(Theme):)
+ noticed u32 DurableBonds[] (feed(SavedMask):)
+ noticed brain BondChanged[u32 I] (SavedMask = Kernel.bits.and(SavedMask,Kernel.bits.not(Kernel.bits.shiftLeft(u32(1),I))):)
+ noticed brain SetPreference[u32 Value] (
+  if[Value <= 1] (Theme = Value:) else()
+ )
+
+ silent status Init[] (
+  if[Table != 0] (feed(alive):) else()
+  Buffers = Function.call(Memory:Dma:Allocate [1024,512]):
+  if[Buffers == 0] (feed(dead):) else()
+  Table = Function.call(Memory:Dma:Virtual [Buffers]):
+  if[Table != 0] (Function.call(Accounts:Store:Wipe []):) else()
+  feed(Table != 0):
+ )
+
+ silent brain Wipe[] (
+  usize Offset = 0:
+  loop (
+   if[Offset >= 1024] (loop.end:) else()
+   Kernel.memory.write64(Table + Offset,0):
+   Offset = Offset + 8:
+  )
+ )
+ silent u32 Checksum[usize Ptr] (
+  u32 C = 0xffffffff:
+  u32 I = 0:
+  loop (
+   if[I >= 508] (loop.end:) else()
+   C = Kernel.bits.xor(C,u32(Kernel.memory.read8(Ptr+usize(I)))):
+   u32 Bit = 0:
+   loop (
+    if[Bit >= 8] (loop.end:) else()
+    u32 Low = Kernel.bits.and(C,1):
+    C = Kernel.bits.shiftRight(C,1):
+    if[Low != 0] (C = Kernel.bits.xor(C,0xedb88320):) else()
+    Bit = Bit + 1:
+   )
+   I = I + 1:
+  )
+  feed(Kernel.bits.not(C)):
+ )
+ silent status Valid[usize Slot] (
+  u64 Magic = Kernel.memory.read64(Slot):
+  u32 Version = Kernel.memory.read32(Slot+8):
+  u32 N = Kernel.memory.read32(Slot+12):
+  if[Magic == 0x3130474643534f5a] (
+   if[Version != 1 or N != 0] (feed(dead):) else()
+  ) else if[Magic == 0x3130434341534f5a] (
+   if[(Version != 1 and Version != 2) or N == 0 or N > 6] (feed(dead):) else()
+  ) else (feed(dead):)
+  feed(Kernel.memory.read64(Slot+16) > 0 and Kernel.memory.read32(Slot+28) == 1 and
+       Kernel.memory.read32(Slot+24) <= 255 and
+       Kernel.memory.read32(Slot+508) == Function.call(Accounts:Store:Checksum [Slot])):
+ )
+
+ silent status Space[u32 Disk,u64 FirstLba] (
+  u64 Cap = Function.call(Drivers.Internal:Disk:Capacity [Disk]):
+  feed(Cap >= 2 and FirstLba != 0 and FirstLba < Cap - 1):
+ )
+
+ silent status WriteSlot[u32 Disk, u64 Lba, u64 Generation] (
+  Kernel.memory.write64(Table,0x3130474643534f5a):
+  Kernel.memory.write32(Table+8,1):
+  Kernel.memory.write64(Table+16,Generation):
+  Kernel.memory.write32(Table+24,Theme):
+  Kernel.memory.write32(Table+28,1):
+  Kernel.memory.write32(Table+508,Function.call(Accounts:Store:Checksum [Table])):
+  if[not Function.call(Drivers.Internal:Disk:Write [Disk,Lba,Buffers])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Flush [Disk])] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Read [Disk,Lba,Buffers+512])] (feed(dead):) else()
+  usize Offset = 0:
+  loop (
+   if[Offset >= 512] (loop.end:) else()
+   if[Kernel.memory.read64(Table+Offset) != Kernel.memory.read64(Table+512+Offset)] (feed(dead):) else()
+   Offset = Offset + 8:
+  )
+  feed(alive):
+ )
+
+ // Called only by the installer after an explicitly confirmed disk erase.
+ noticed status Provision[u32 Disk,u64 FirstLba] (
+  if[not Function.call(Accounts:Store:Space [Disk,FirstLba]) or not Function.call(Accounts:Store:Init [])] (feed(dead):) else()
+  Function.call(Accounts:Store:Wipe []):
+  if[not Function.call(Accounts:Store:WriteSlot [Disk,FirstLba,1])] (feed(dead):) else()
+  feed(Function.call(Accounts:Store:WriteSlot [Disk,FirstLba+1,2])):
+ )
+
+ noticed status Load[u32 Disk,u64 FirstLba] (
+  if[not Function.call(Accounts:Store:Space [Disk,FirstLba]) or not Function.call(Accounts:Store:Init [])] (feed(dead):) else()
+  DiskBound = alive: CanSave = dead: SavedMask = 0: First = FirstLba: Drive = Disk: Generation = 0:
+  u32 Reads = 0: status Compatible = alive: status Conflict = dead:
+  u32 I = 0:
+  loop (
+   if[I >= 2] (loop.end:) else()
+   if[Function.call(Drivers.Internal:Disk:Read [Disk,FirstLba+u64(I),Buffers])] (
+    Reads = Reads + 1:
+    if[Function.call(Accounts:Store:Valid [Table])] (
+     u64 Gen = Kernel.memory.read64(Table+16):
+     if[Kernel.memory.read64(Table) != 0x3130474643534f5a] (Compatible = dead:) else()
+     if[Gen > Generation] (
+      Current = I: Generation = Gen: Theme = Kernel.memory.read32(Table+24):
+      Function.call(Accounts:Store:Copy [Table+512,Table]):
+     ) else if[Gen == Generation and Kernel.memory.read32(Table+508) != Kernel.memory.read32(Table+1020)] (Conflict = alive:) else()
+    ) else()
+   ) else()
+   I = I + 1:
+  )
+  if[Generation == 0 or not Compatible or Conflict] (Function.call(Accounts:Store:Wipe []):) else (
+   Function.call(Accounts:Store:Copy [Table,Table+512]):
+   // Older guest sectors were zero beyond the accent. Respect unknown future extensions.
+   CanSave = Reads == 2 and (Kernel.memory.read64(Table+32) == 0x3130444e4f42535a or Function.call(Accounts:Store:BlankExtension [])) and Function.call(Drivers.Internal:Disk:Writable [Drive]):
+   if[Kernel.memory.read64(Table+32) == 0x3130444e4f42535a] (SavedMask = 63:) else()
+  )
+  feed(Generation != 0):
+ )
+ silent brain Copy[usize Dest,usize Source] (
+  usize I = 0: loop (if[I >= 512] (loop.end:) else() Kernel.memory.write64(Dest+I,Kernel.memory.read64(Source+I)): I = I+8:)
+ )
+ silent status BlankExtension[] (
+  usize I = 32: loop (if[I >= 508] (feed(alive):) else() if[Kernel.memory.read32(Table+I) != 0] (feed(dead):) else() I = I+4:)
+  feed(dead):
+ )
+ noticed usize BondEntries[status Create] (
+  if[Table == 0] (
+   if[not Create] (feed(0):) else()
+   if[not Function.call(Accounts:Store:Init [])] (feed(0):) else()
+  ) else()
+  if[Kernel.memory.read64(Table+32) != 0x3130444e4f42535a] (
+   if[not Create or not Function.call(Accounts:Store:BlankExtension [])] (feed(0):) else()
+   Kernel.memory.write64(Table+32,0x3130444e4f42535a):
+  ) else()
+  feed(Table+40):
+ )
+ silent status Commit[] (
+  if[Generation >= 0xfffffffffffffffe] (feed(dead):) else()
+  if[not Function.call(Drivers.Internal:Disk:Read [Drive,First+u64(Current),Buffers+512]) or
+     not Function.call(Accounts:Store:Valid [Table+512]) or Kernel.memory.read64(Table+512) != 0x3130474643534f5a or
+     Kernel.memory.read64(Table+528) != Generation] (feed(dead):) else()
+  u32 Next = 1-Current:
+  if[not Function.call(Accounts:Store:WriteSlot [Drive,First+u64(Next),Generation+1])] (feed(dead):) else()
+  Generation = Generation+1: Current = Next: feed(alive):
+ )
+ noticed status SaveBonds[status Erased] (
+  if[not DiskBound] (feed(alive):) else()
+  if[not CanSave] (feed(dead):) else()
+  if[not Function.call(Accounts:Store:Commit [])] (feed(dead):) else()
+  SavedMask = 63:
+  // On an explicit Forget, also replace the older copy that contains the key.
+  if[Erased] (feed(Function.call(Accounts:Store:Commit [])):) else()
+  feed(alive):
+ )
+)

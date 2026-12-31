@@ -1,0 +1,60 @@
+zsharp = type.script
+
+// Both the full release and the standalone NotesOS preview run this recipe.
+// The launcher holds the output lock and owns temporary directory cleanup.
+noticed room Build[] (
+ import ZSharp.CLI():
+ silent text() Package = ["package","iso","","","--cc","","--xorriso",""]:
+ silent text() AppFiles = ["Main.zsharp","Actions.zsharp","Document.settings","Editor.zss","project.zsettings"]:
+ silent text() Copy = ["-p","--","",""]:
+
+ silent brain StageNotes[text Project, text App] (
+  text Target = Path.join(Project, "Packages/NotesOS"):
+  FS.makeDirectories(Path.join(Target, "tools")):
+  number I = 0:
+  loop (
+   if[I == AppFiles.Length] (loop.end:) else()
+   text Name = AppFiles[I]:
+   text Source = Path.join(App, Name):
+   FS.writeNewHex(Path.join(Target, Name), FS.readHex(Source, 0, 16777216)):
+   if[FS.sha256(Source) != FS.sha256(Path.join(Target, Name))] (
+    CLI.error("Incomplete NotesOS input " + Name):
+    CLI.exit(1):
+   ) else()
+   I = I + 1:
+  )
+  // The executable bit must survive export to a separate checkout.
+  Copy.set[2] = Path.join(App, "tools/build-app"):
+  Copy.set[3] = Path.join(Target, "tools/build-app"):
+  CLI.check("cp", Copy):
+ )
+
+ silent brain RequireHeader[text File, number Offset, number Size, text Expected] (
+  if[FS.readHex(File, Offset, Size) != Expected] (
+   CLI.error("Unexpected release file format " + File):
+   CLI.exit(1):
+  ) else()
+ )
+
+ noticed brain Start[] (
+  text() Args = CLI.args():
+  if[Args.Length != 3 and Args.Length != 4] (
+   CLI.error("Usage: Build.zsharp -- COMPILER PROJECT OUTPUT.iso [NOTES_PROJECT]"):
+   CLI.exit(2):
+  ) else()
+  text Project = Path.absolute(Args[1]):
+  text Image = Path.absolute(Args[2]):
+  if[Args.Length == 4] (Function.call(Build:Build:StageNotes [Project, Args[3]]):) else()
+  Package.set[2] = Project:
+  Package.set[3] = Image:
+  Package.set[5] = Path.join(Project, "native/zos-cc"):
+  Package.set[7] = Path.join(Project, "tools/iso-layout"):
+  CLI.check(Args[0], Package):
+
+  // Validate the ISO 9660 primary volume, stored ZIP and standalone Z# app
+  // before the launcher replaces any member of the previous release.
+  Function.call(Build:Build:RequireHeader [Image, 32768, 7, "01434430303101"]):
+  Function.call(Build:Build:RequireHeader [Image + ".build/optional-apps.zip", 0, 4, "504b0304"]):
+  Function.call(Build:Build:RequireHeader [Image + ".build/Programs/NotesOS.zapp", 0, 8, "5a53504b47310d0a"]):
+ )
+)

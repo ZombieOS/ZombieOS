@@ -1,0 +1,7 @@
+# RTL8851B WLAN firmware
+
+The source is Realtek's `rtw89/rtw8851b_fw.bin` from linux-firmware commit `1cccfa6b80733d8e5ce3df330e681d031d30d748`. Its full SHA-256 is `945c854d7cf69dd97bf1da0181b011787d9b3c5d59c47e8b9dbea4eb4eee170b`. The Realtek redistribution notice ships in `LICENCE.rtlwifi_firmware.txt` and in the installed and live boot media at `boot/rtlfw.txt`. [Firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/1cccfa6b80733d8e5ce3df330e681d031d30d748/rtw89/rtw8851b_fw.bin) [License](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/1cccfa6b80733d8e5ce3df330e681d031d30d748/LICENSES/LICENCE.rtlwifi_firmware.txt)
+
+The second multi-firmware directory entry selects cut 1, ordinary NIC CE firmware (type 5), production mode, version 0.29.41.5. Its original bytes start at offset `0x45d60` and span 286,000 bytes. Compressing that span as an LZ4 block with `LZ4_compress_HC` at level 12 yields `rtw8851b-ce-cut1.lz4`. Its SHA-256 is `65262b42c98481d3ae92ebe267afe324ed0c4d7c2eefe468723d399bdab9d4a2`. The consumer verifies the SHA-256 of the unpacked original member as `27ae0adb03a07e798aa6c5913cd56e7581bb95f68c08101bf642aeadd8b52d4e`.
+
+The v0 security section contains the vendor's default material and zero alternate MSS signatures. The driver accepts the default unprogrammed OTP selector. Other selectors require firmware with the corresponding signature. The device validates firmware security and reports its own initialization status.

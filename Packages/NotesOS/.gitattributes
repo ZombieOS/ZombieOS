@@ -1,0 +1,7 @@
+*.zsharp linguist-language=JavaScript
+*.zsharp text eol=lf
+*.zss text eol=lf
+*.settings text eol=lf
+*.zsettings text eol=lf
+tools/build-* text eol=lf
+native/notes/onig/** linguist-vendored

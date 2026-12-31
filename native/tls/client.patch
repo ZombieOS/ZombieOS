@@ -1,0 +1,166 @@
+--- Client.zig
++++ upstream_client.zig
+@@ -1,7 +1,10 @@
+ const builtin = @import("builtin");
+ const native_endian = builtin.cpu.arch.endian();
+ 
+-const std = @import("../../std.zig");
++const std = @import("std");
++extern fn zos_tls_entropy(out: [*]u8, len: usize) c_int;
++extern fn zos_tls_time() i64;
++extern fn zos_tls_cert_policy(cert: [*]const u8, len: usize, depth: c_uint) c_int;
+ const tls = std.crypto.tls;
+ const Client = @This();
+ const mem = std.mem;
+@@ -92,6 +95,9 @@
+         no_verification,
+         /// Verify that the server certificate was issued for a given host.
+         explicit: []const u8,
++        /// zos_tls_cert_policy verifies an exact binary iPAddress SAN for
++        /// every leaf in this mode. An IPv4 literal is never sent in SNI.
++        ipv4_san,
+     },
+     /// How to verify the authenticity of server certificates.
+     ca: union(enum) {
+@@ -154,6 +160,7 @@
+     CertificateSignatureNamedCurveUnsupported,
+     CertificateSignatureUnsupportedBitCount,
+     TlsCertificateNotVerified,
++    CertificatePolicyRejected,
+     TlsBadSignatureScheme,
+     TlsBadRsaSignatureBitCount,
+     InvalidEncoding,
+@@ -184,13 +191,13 @@
+ pub fn init(input: *Reader, output: *Writer, options: Options) InitError!Client {
+     assert(input.buffer.len >= min_buffer_len);
+     const host = switch (options.host) {
+-        .no_verification => "",
++        .no_verification, .ipv4_san => "",
+         .explicit => |host| host,
+     };
+     const host_len: u16 = @intCast(host.len);
+ 
+     var random_buffer: [176]u8 = undefined;
+-    crypto.random.bytes(&random_buffer);
++    if (zos_tls_entropy(&random_buffer, random_buffer.len) != 1) return error.InsufficientEntropy;
+     const client_hello_rand = random_buffer[0..32].*;
+     var key_seq: u64 = 0;
+     var server_hello_rand: [32]u8 = undefined;
+@@ -216,7 +223,6 @@
+         .rsa_pss_pss_sha256,
+         .rsa_pss_pss_sha384,
+         .rsa_pss_pss_sha512,
+-        .rsa_pkcs1_sha1,
+         .ed25519,
+     })) ++ tls.extension(.supported_groups, array(u16, tls.NamedGroup, .{
+         .x25519_ml_kem768,
+@@ -243,7 +249,7 @@
+         .{0x00} ++ // name_type
+         int(u16, host_len);
+     const server_name_extension_len = switch (options.host) {
+-        .no_verification => 0,
++        .no_verification, .ipv4_san => 0,
+         .explicit => server_name_extension.len + host_len,
+     };
+ 
+@@ -269,7 +275,7 @@
+         int(u16, @intCast(out_handshake.len - server_name_extension.len + server_name_extension_len)) ++
+         out_handshake;
+     const cleartext_header = switch (options.host) {
+-        .no_verification => cleartext_header_buf[0 .. cleartext_header_buf.len - server_name_extension.len],
++        .no_verification, .ipv4_san => cleartext_header_buf[0 .. cleartext_header_buf.len - server_name_extension.len],
+         .explicit => &cleartext_header_buf,
+     };
+ 
+@@ -299,6 +305,7 @@
+         /// Application cipher is in use
+         application,
+     };
++    var early_compatibility_record = false;
+     var pending_cipher_state: CipherState = .cleartext;
+     var cipher_state = pending_cipher_state;
+     const HandshakeState = enum {
+@@ -321,7 +328,8 @@
+     var handshake_cipher: tls.HandshakeCipher = undefined;
+     var main_cert_pub_key: CertificatePublicKey = undefined;
+     var tls12_negotiated_group: ?tls.NamedGroup = null;
+-    const now_sec = std.time.timestamp();
++    const now_sec = zos_tls_time();
++    if (now_sec <= 0) return error.CertificateTimeInvalid;
+ 
+     var cleartext_fragment_start: usize = 0;
+     var cleartext_fragment_end: usize = 0;
+@@ -343,6 +351,13 @@
+             error.EndOfStream => return error.TlsConnectionTruncated,
+             error.ReadFailed => return error.ReadFailed,
+         };
++        // RFC 8446 section 5: the optional plaintext compatibility record
++        // carries no transcript data and never activates TLS 1.3 handshake keys.
++        if (record_ct == .change_cipher_spec and (handshake_state == .hello or tls_version == .tls_1_3)) {
++            if (!mem.eql(u8, record_buffer, "\x01")) return error.TlsIllegalParameter;
++            if (handshake_state == .hello) early_compatibility_record = true;
++            continue :fragment;
++        }
+         var record_decoder: tls.Decoder = .fromTheirSlice(record_buffer);
+         var ctd, const ct = content: switch (cipher_state) {
+             .cleartext => .{ record_decoder, record_ct },
+@@ -425,7 +440,8 @@
+                 return error.TlsAlert;
+             },
+             .change_cipher_spec => {
+-                ctd.ensure(1) catch continue :fragment;
++                if (pending_cipher_state != .application or record_len != 1) return error.TlsUnexpectedMessage;
++                try ctd.ensure(1);
+                 if (ctd.decode(tls.ChangeCipherSpecType) != .change_cipher_spec) return error.TlsIllegalParameter;
+                 cipher_state = pending_cipher_state;
+             },
+@@ -482,6 +498,7 @@
+                         }
+ 
+                         tls_version = @enumFromInt(supported_version orelse legacy_version);
++                        if (early_compatibility_record and tls_version != .tls_1_3) return error.TlsUnexpectedMessage;
+                         switch (tls_version) {
+                             .tls_1_3 => if (!mem.eql(u8, legacy_session_id_echo, &legacy_session_id)) return error.TlsIllegalParameter,
+                             .tls_1_2 => if (mem.eql(u8, server_hello_rand[24..31], "DOWNGRD") and
+@@ -551,7 +568,7 @@
+                                     },
+                                     else => return error.TlsIllegalParameter,
+                                 }
+-                                pending_cipher_state = .handshake;
++                                cipher_state = .handshake;
+                                 handshake_state = .encrypted_extensions;
+                             },
+                             .tls_1_2 => switch (cipher_suite_tag) {
+@@ -622,14 +639,21 @@
+                             }
+ 
+                             const subject_cert: Certificate = .{
+-                                .buffer = certd.buf,
+-                                .index = @intCast(certd.idx),
++                                .buffer = certd.buf[certd.idx..][0..cert_size],
++                                .index = 0,
+                             };
++                            const der = subject_cert.buffer;
++                            if (cert_index > 4) return error.CertificatePolicyRejected;
++                            switch (zos_tls_cert_policy(der.ptr, der.len, @intCast(cert_index))) {
++                                1 => {},
++                                -1 => return error.CertificateHostMismatch,
++                                else => return error.CertificatePolicyRejected,
++                            }
+                             const subject = try subject_cert.parse();
+                             if (cert_index == 0) {
+                                 // Verify the host on the first certificate.
+                                 switch (options.host) {
+-                                    .no_verification => {},
++                                    .no_verification, .ipv4_san => {},
+                                     .explicit => try subject.verifyHostName(host),
+                                 }
+ 
+@@ -1489,6 +1513,7 @@
+ 
+         try sigd.ensure(2 + 2);
+         const scheme = sigd.decode(tls.SignatureScheme);
++        if (scheme == .rsa_pkcs1_sha1) return error.TlsBadSignatureScheme;
+         const sig_len = sigd.decode(u16);
+         try sigd.ensure(sig_len);
+         const encoded_sig = sigd.slice(sig_len);
